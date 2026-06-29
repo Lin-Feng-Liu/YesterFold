@@ -1,7 +1,6 @@
 #include "metrics.h"
 #include "diary_store.h"
 #include <windows.h>
-#include <string>
 #include <algorithm>
 
 // ─── 工具 ───
@@ -26,18 +25,6 @@ static int dayOfYear(int year, int month, int day) {
 
 static int daysInYearCount(int year) {
     return isLeapYear(year) ? 366 : 365;
-}
-
-static int entryTotalChars(const nlohmann::json& entry) {
-    if (!entry.contains("segments") || !entry["segments"].is_array()) return 0;
-    int total = 0;
-    for (const auto& seg : entry["segments"]) {
-        std::string content = seg.value("content", "");
-        for (unsigned char c : content) {
-            if ((c & 0xC0) != 0x80) total++;
-        }
-    }
-    return total;
 }
 
 // ─── 主计算函数 ───
@@ -91,36 +78,12 @@ DiaryMetrics computeMetrics(const DiaryStore& store) {
     }
 
     // ── MONTH HEATMAP ──
-    int dim = m.daysInCurrentMonth;
-    m.monthWeeks = (dim + 6) / 7;  // ceil(days/7)
-
-    // 收集当月每天的活跃度
-    int maxChars = 1;  // 避免除以零
-    int dayChars[31] = {0};
-
-    for (int d = 1; d <= dim; ++d) {
-        int idx = store.findEntry(m.currentYear, m.currentMonth, d);
-        if (idx >= 0) {
-            const auto& entry = store.entries()[idx];
-            int chars = entryTotalChars(entry);
-            dayChars[d - 1] = chars;
-            if (chars > maxChars) maxChars = chars;
-        }
-    }
-
-    // 将字符数映射到 0-4 密度等级
-    for (int d = 0; d < dim; ++d) {
-        if (dayChars[d] == 0) {
-            m.monthHeatmap[d] = 0;
-        } else {
-            // 按比例映射: ratio = chars/maxChars → level 1-4
-            double ratio = static_cast<double>(dayChars[d]) / static_cast<double>(maxChars);
-            if (ratio <= 0.25)      m.monthHeatmap[d] = 1;
-            else if (ratio <= 0.50) m.monthHeatmap[d] = 2;
-            else if (ratio <= 0.75) m.monthHeatmap[d] = 3;
-            else                     m.monthHeatmap[d] = 4;
-        }
-    }
+    m.monthActivity = computeMonthActivity(store, m.currentYear, m.currentMonth);
+    m.daysInCurrentMonth = m.monthActivity.daysInMonth;
+    m.monthWeeks = m.monthActivity.weeks;
+    std::copy(m.monthActivity.levels,
+              m.monthActivity.levels + 31,
+              m.monthHeatmap);
 
     // ── STREAK ──
     m.streak = 0;
@@ -147,23 +110,9 @@ DiaryMetrics computeMetrics(const DiaryStore& store) {
         }
     }
 
-    // ── TOTAL (当月有日记的天数) ──
-    m.totalEntries = 0;
-    int totalChars = 0;
-    for (int d = 1; d <= dim; ++d) {
-        int idx = store.findEntry(m.currentYear, m.currentMonth, d);
-        if (idx >= 0) {
-            m.totalEntries++;
-            totalChars += entryTotalChars(store.entries()[idx]);
-        }
-    }
-
-    // ── AVG (平均每篇日记字符数) ──
-    if (m.totalEntries > 0) {
-        m.avgChars = totalChars / m.totalEntries;
-    } else {
-        m.avgChars = 0;
-    }
+    // ── TOTAL / AVG ──
+    m.totalEntries = m.monthActivity.totalEntries;
+    m.avgChars = m.monthActivity.avgChars;
 
     return m;
 }

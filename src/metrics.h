@@ -1,5 +1,7 @@
 #pragma once
 
+#include "activity_log.h"
+
 struct DiaryMetrics {
     int currentYear;
     int currentMonth;
@@ -14,6 +16,7 @@ struct DiaryMetrics {
 
     int monthHeatmap[31];   // 当月每天活跃度 0-4
     int monthWeeks;         // 当月有几行 (4 或 5)
+    MonthActivity monthActivity;
 
     int streak;             // 连续写日记天数
     int totalEntries;       // 当月有日记的天数

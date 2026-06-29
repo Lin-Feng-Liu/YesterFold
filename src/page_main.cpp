@@ -1,5 +1,6 @@
 #include "page_main.h"
 
+#include "activity_log.h"
 #include "diary_store.h"
 #include "metrics.h"
 #include "ui_render.h"
@@ -55,12 +56,6 @@ enum class WaitOutcome {
     Input,
     Timeout,
     Resize,
-};
-
-static const wchar_t* monthNames[] = {
-    L"", L"JANUARY", L"FEBRUARY", L"MARCH", L"APRIL",
-    L"MAY", L"JUNE", L"JULY", L"AUGUST",
-    L"SEPTEMBER", L"OCTOBER", L"NOVEMBER", L"DECEMBER"
 };
 
 const std::vector<MenuItem>& mainMenuItems() {
@@ -295,47 +290,17 @@ MainPageLayout renderMainPage(const DiaryMetrics& metrics, const char* dataPath,
     int menuBoxH = 12;
     drawSingleBox(menuBoxX, menuBoxY, menuBoxW, menuBoxH);
 
-    {
-        int actX = rightAreaX;
-        std::wstring label = L"[ " + std::wstring(monthNames[metrics.currentMonth]) + L" ACTIVITY LOG ]";
-        writeAtColor(actX, menuBoxY, label, AMBER_DIM);
-        if (rightAreaW > 0) fillLine(actX, menuBoxY + 1, rightAreaW, L'\u2500', AMBER_DIM);
-
-        int dim = metrics.daysInCurrentMonth;
-        int todayWeek = (metrics.currentDay - 1) / 7 + 1;
-        for (int wk = 0; wk < metrics.monthWeeks; ++wk) {
-            int weekY = menuBoxY + 2 + wk;
-            int rowX = actX;
-
-            std::wstringstream ss;
-            ss << L"WEEK " << (wk + 1) << L": ";
-            writeAtColor(rowX, weekY, ss.str(), AMBER);
-            rowX += static_cast<int>(ss.str().size());
-            writeAtColor(rowX, weekY, L"[", AMBER);
-            rowX++;
-
-            for (int d = 0; d < 7; ++d) {
-                int dayIdx = wk * 7 + d;
-                if (dayIdx >= dim) break;
-                drawHeatmapCell(rowX, weekY, metrics.monthHeatmap[dayIdx]);
-                rowX += 2;
-            }
-
-            writeAtColor(rowX, weekY, L"]", AMBER);
-            if (wk + 1 == todayWeek) {
-                writeAtColor(rowX + 2, weekY, L"<-- TODAY", AMBER_DIM);
-            }
-        }
-
-        int statDivY = menuBoxY + 2 + metrics.monthWeeks;
-        if (rightAreaW > 0) fillLine(actX, statDivY, rightAreaW, L'\u2500', AMBER_DIM);
-
-        std::wstringstream ss;
-        ss << L"TOTAL: " << metrics.totalEntries
-           << L"  |  STREAK: " << metrics.streak
-           << L"  |  AVG: " << metrics.avgChars;
-        writeAtColor(actX, statDivY + 1, ss.str(), AMBER);
-    }
+    ActivityLogRenderOptions activityOptions;
+    activityOptions.showTitle = true;
+    activityOptions.titleUsesMonthName = true;
+    activityOptions.showStats = true;
+    activityOptions.showStreak = true;
+    activityOptions.streak = metrics.streak;
+    activityOptions.showTodayMarker = true;
+    activityOptions.todayYear = metrics.currentYear;
+    activityOptions.todayMonth = metrics.currentMonth;
+    activityOptions.todayDay = metrics.currentDay;
+    drawMonthActivityLog(rightAreaX, menuBoxY, rightAreaW, metrics.monthActivity, activityOptions);
 
     MainPageLayout layout{};
     layout.boxX = boxX;
@@ -350,7 +315,7 @@ MainPageLayout renderMainPage(const DiaryMetrics& metrics, const char* dataPath,
     layout.menuH = menuBoxH - 2;
 
     {
-        int metricsY = menuBoxY + 5 + metrics.monthWeeks;
+        int metricsY = menuBoxY + monthActivityLogHeight(metrics.monthActivity, activityOptions) + 1;
         int metricsX = rightAreaX;
         writeAtColor(metricsX, metricsY, L"[ TEMPORAL_METRICS ]", AMBER_DIM);
         metricsY++;

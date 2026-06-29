@@ -1,5 +1,6 @@
 #include "page_date.h"
 
+#include "activity_log.h"
 #include "diary_editor.h"
 #include "diary_store.h"
 #include "page_status.h"
@@ -117,6 +118,23 @@ std::vector<std::wstring> buildEntryHistoryLines(const nlohmann::json& entry, in
     return historyLines;
 }
 
+int measureWrappedPanelLinesHeight(const std::vector<std::wstring>& logicalLines, int width) {
+    int wrapW = getAdaptiveWrapWidth(width);
+    if (wrapW <= 0) wrapW = width;
+
+    int height = 0;
+    for (const auto& raw : logicalLines) {
+        if (raw.empty()) {
+            height++;
+            continue;
+        }
+
+        std::vector<std::wstring> wrapped = wrapDisplayText(raw, wrapW);
+        height += std::max(1, static_cast<int>(wrapped.size()));
+    }
+    return height;
+}
+
 DateSelectorLayout renderDateSelectorPageFrame(bool preserveOuterShell = false) {
     CenteredRect shell = drawTerminalShell(
         L"DATE.SELECTOR // LOCAL_DIARY_ENV", false, !preserveOuterShell);
@@ -171,7 +189,8 @@ DateSelectorLayout renderDateSelectorPageFrame(bool preserveOuterShell = false) 
 void updateDateSelectorPage(const DateSelectorLayout& layout,
                             const std::wstring& listTitle,
                             const std::wstring& pathLine,
-                            const std::vector<std::wstring>& infoLines) {
+                            const std::vector<std::wstring>& infoLines,
+                            const MonthActivity* monthActivity = nullptr) {
     fillLine(layout.pathX, layout.pathY, layout.pathW, L' ', ATTR_NORMAL);
     fillLine(layout.modeX, layout.modeY, layout.modeW, L' ', ATTR_NORMAL);
     fillLine(layout.navX, layout.navY, layout.navW, L' ', ATTR_NORMAL);
@@ -188,6 +207,23 @@ void updateDateSelectorPage(const DateSelectorLayout& layout,
     }
 
     writeWrappedPanelLines(layout.infoX, layout.infoY, layout.infoW, layout.infoH, infoLines, AMBER);
+
+    if (monthActivity) {
+        ActivityLogRenderOptions activityOptions;
+        activityOptions.density = ActivityLogDensity::Compact;
+        activityOptions.showTitle = false;
+        activityOptions.titleUsesMonthName = false;
+        activityOptions.showStats = true;
+        activityOptions.showStreak = false;
+        activityOptions.showTodayMarker = false;
+
+        int infoRows = measureWrappedPanelLinesHeight(infoLines, layout.infoW);
+        int activityY = layout.infoY + infoRows + 1;
+        int availableH = layout.infoY + layout.infoH - activityY;
+        if (availableH >= monthActivityLogHeight(*monthActivity, activityOptions)) {
+            drawMonthActivityLog(layout.infoX, activityY, layout.infoW, *monthActivity, activityOptions);
+        }
+    }
 
     fillLine(layout.navX - 3, layout.menu.menuY + layout.menu.menuH + 1,
              layout.navW, L' ', ATTR_NORMAL);
@@ -554,6 +590,8 @@ void editByDate(DiaryStore& store, const std::string& password, const char* diar
         std::wstring listTitle;
         std::wstring pathLine = L"ROOT";
         std::vector<std::wstring> infoLines;
+        MonthActivity monthActivity;
+        const MonthActivity* activityToRender = nullptr;
 
         if (stage == 0) {
             std::vector<int> years;
@@ -639,9 +677,11 @@ void editByDate(DiaryStore& store, const std::string& password, const char* diar
                 L"",
                 L"进入某一天后，可直接查看预览并编辑各段记录。",
             };
+            monthActivity = computeMonthActivity(store, selYear, selMonth);
+            activityToRender = &monthActivity;
         }
 
-        updateDateSelectorPage(selectorLayout, listTitle, pathLine, infoLines);
+        updateDateSelectorPage(selectorLayout, listTitle, pathLine, infoLines, activityToRender);
         int choice = menuSelectScrollableInRegion(
             selectorLayout.menu.menuX, selectorLayout.menu.menuY,
             selectorLayout.menu.menuW, selectorLayout.menu.menuH,
