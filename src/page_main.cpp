@@ -66,7 +66,8 @@ const std::vector<MenuItem>& mainMenuItems() {
         {L"4. 导出 / 导入", true},
         {L"5. 修改密码", true},
         {L"6. 神秘计数器", true},
-        {L"7. 保存并退出", true},
+        {L"7. 云端备份", true},
+        {L"8. 保存并退出", true},
     };
     return items;
 }
@@ -494,7 +495,7 @@ int selectMainPage(const DiaryStore& store, const char* dataPath) {
         } else if (vk == VK_ESCAPE) {
             SetConsoleCursorInfo(g_hOut, &oldCursorInfo);
             return MENU_ESC;
-        } else if (ch >= L'1' && ch <= L'7') {
+        } else if (ch >= L'1' && ch <= L'8') {
             SetConsoleCursorInfo(g_hOut, &oldCursorInfo);
             return static_cast<int>(ch - L'1');
         }

@@ -15,6 +15,7 @@
 #include "page_transfer.h"
 #include "page_today.h"
 #include "page_date.h"
+#include "page_backup.h"
 
 static const char* DIARY_PATH       = "data\\diary.enc";
 static const char* EXPORT_TXT_PATH  = "data\\export_diary.txt";
@@ -51,7 +52,10 @@ static void mainLoop(DiaryStore& store, const std::string& password) {
             case 5:  // 神秘计数器
                 counterPage(store, password, DIARY_PATH);
                 break;
-            case 6:  // 保存并退出
+            case 6:  // 云端备份
+                backupPage();
+                break;
+            case 7:  // 保存并退出
                 store.save(DIARY_PATH, password);
                 wprintln(L"\n[日记已保存，再见!]  (^_^)");
                 return;
