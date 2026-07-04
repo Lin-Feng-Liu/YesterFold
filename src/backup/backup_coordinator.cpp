@@ -13,6 +13,10 @@ void BackupCoordinator::setProviders(std::vector<BackupProvider*> providers) {
     providers_ = std::move(providers);
 }
 
+void BackupCoordinator::setBackupStartingCallback(BackupStartingCallback callback) {
+    onBackupStarting_ = std::move(callback);
+}
+
 BackupProvider* BackupCoordinator::findProvider(BackupProviderKind kind) const {
     for (BackupProvider* provider : providers_) {
         if (provider && provider->kind() == kind) return provider;
@@ -47,6 +51,10 @@ BackupResult BackupCoordinator::runActiveProviderUpload(const std::string& diary
     BackupProvider* provider = findProvider(profile.activeProvider);
     if (!provider) {
         return {false, "当前备份方式尚未接入。", true};
+    }
+
+    if (onBackupStarting_) {
+        onBackupStarting_(profile.activeProvider, reason);
     }
 
     BackupResult result = provider->uploadDiaryFile(diaryPath, reason);

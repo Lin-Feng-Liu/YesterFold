@@ -31,6 +31,14 @@ static const int MODE_SWITCH = 1;
 static void mainLoop(DiaryStore& store, std::string& password) {
     github_backup::GitHubBackupProvider githubProvider;
     backup::BackupCoordinator backupCoordinator({&githubProvider});
+    backupCoordinator.setBackupStartingCallback([](backup::BackupProviderKind provider,
+                                                   backup::SaveReason) {
+        if (provider != backup::BackupProviderKind::GitHub) return;
+        showFullScreenMessage(L"BACKUP SYNC", {
+            L"正在保存至 GitHub...",
+            L"请稍候，不要关闭窗口。",
+        }, L">> BACKUP SYNC");
+    });
     backup::SaveCoordinator saver(store, password, DIARY_PATH, backupCoordinator);
 
     while (true) {

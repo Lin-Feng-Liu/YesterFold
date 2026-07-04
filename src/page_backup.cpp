@@ -105,6 +105,55 @@ void showBackupResult(const std::wstring& title, const backup::BackupResult& res
     showBackupMessage(title, {line});
 }
 
+struct ConfigInputLayout {
+    CenteredRect shell;
+    int inputX;
+    int inputY;
+    int inputW;
+};
+
+void paintConfigInputLine(const ConfigInputLayout& layout, const std::wstring& draft) {
+    std::wstring shown = fitTextToWidth(draft, layout.inputW);
+    writeAtColor(layout.inputX, layout.inputY, padOrTrimText(shown, layout.inputW), AMBER);
+
+    int cursorOffset = std::min(layout.inputW - 1, displayColumns(shown));
+    COORD cursorPos = {
+        static_cast<SHORT>(layout.inputX + cursorOffset),
+        static_cast<SHORT>(layout.inputY)
+    };
+    SetConsoleCursorPosition(g_hOut, cursorPos);
+}
+
+ConfigInputLayout renderConfigInputPage(const std::wstring& title,
+                                        const std::wstring& label,
+                                        const std::wstring& draft,
+                                        const std::wstring& footer) {
+    CenteredRect shell = drawTerminalShell(L"CLOUD.BACKUP // LOCAL_DIARY_ENV", true);
+    int boxX = shell.x + 10;
+    int boxY = shell.y + 8;
+    int boxW = shell.w - 20;
+    int boxH = 10;
+    if (boxW < 60) boxW = shell.w - 12;
+    if (boxX + boxW >= shell.x + shell.w) boxX = shell.x + 6;
+
+    drawSingleBox(boxX, boxY, boxW, boxH);
+    writeAtColor(boxX + 2, boxY - 1, L"[ " + title + L" ]", AMBER_DIM);
+    writeAtColor(boxX + 3, boxY + 2, label, AMBER_DIM);
+
+    int inputX = boxX + 4;
+    int inputY = boxY + 5;
+    int inputW = boxW - 8;
+    drawSingleBox(inputX - 1, inputY - 1, inputW + 2, 3);
+
+    setFooterHintRegion(shell.x + 1, shell.y + shell.h - 2, shell.w - 2);
+    writeAtColor(shell.x + 2, shell.y + shell.h - 3, L"输入配置值，Enter 保存。", AMBER_DIM);
+    writeFooterHint(footer, AMBER);
+
+    ConfigInputLayout layout{shell, inputX, inputY, inputW};
+    paintConfigInputLine(layout, draft);
+    return layout;
+}
+
 InputResult readConfigValue(const std::wstring& title,
                             const std::wstring& label,
                             const std::string& currentValue,
@@ -121,6 +170,7 @@ InputResult readConfigValue(const std::wstring& title,
 
     std::wstring draft = utf8_to_wstring(currentValue);
     std::wstring footer = L"Enter保存  Esc取消";
+    ConfigInputLayout layout = renderConfigInputPage(title, label, draft, footer);
 
     auto finish = [&](InputResult result) {
         SetConsoleMode(g_hIn, oldMode);
@@ -130,40 +180,13 @@ InputResult readConfigValue(const std::wstring& title,
     };
 
     while (true) {
-        CenteredRect shell = drawTerminalShell(L"CLOUD.BACKUP // LOCAL_DIARY_ENV", true);
-        int boxX = shell.x + 10;
-        int boxY = shell.y + 8;
-        int boxW = shell.w - 20;
-        int boxH = 10;
-        if (boxW < 60) boxW = shell.w - 12;
-        if (boxX + boxW >= shell.x + shell.w) boxX = shell.x + 6;
-
-        drawSingleBox(boxX, boxY, boxW, boxH);
-        writeAtColor(boxX + 2, boxY - 1, L"[ " + title + L" ]", AMBER_DIM);
-        writeAtColor(boxX + 3, boxY + 2, label, AMBER_DIM);
-
-        int inputX = boxX + 4;
-        int inputY = boxY + 5;
-        int inputW = boxW - 8;
-        drawSingleBox(inputX - 1, inputY - 1, inputW + 2, 3);
-        std::wstring shown = fitTextToWidth(draft, inputW);
-        writeAtColor(inputX, inputY, padOrTrimText(shown, inputW), AMBER);
-
-        setFooterHintRegion(shell.x + 1, shell.y + shell.h - 2, shell.w - 2);
-        writeAtColor(shell.x + 2, shell.y + shell.h - 3, L"输入配置值，Enter 保存。", AMBER_DIM);
-        writeFooterHint(footer, AMBER);
-
-        int cursorOffset = std::min(inputW - 1, displayColumns(shown));
-        COORD cursorPos = {
-            static_cast<SHORT>(inputX + cursorOffset),
-            static_cast<SHORT>(inputY)
-        };
-        SetConsoleCursorPosition(g_hOut, cursorPos);
-
         INPUT_RECORD ir{};
         DWORD read = 0;
         if (!ReadConsoleInputW(g_hIn, &ir, 1, &read) || read == 0) continue;
-        if (ir.EventType == WINDOW_BUFFER_SIZE_EVENT) continue;
+        if (ir.EventType == WINDOW_BUFFER_SIZE_EVENT) {
+            layout = renderConfigInputPage(title, label, draft, footer);
+            continue;
+        }
         if (ir.EventType != KEY_EVENT || !ir.Event.KeyEvent.bKeyDown) continue;
 
         WORD vk = ir.Event.KeyEvent.wVirtualKeyCode;
@@ -175,6 +198,8 @@ InputResult readConfigValue(const std::wstring& title,
         if (vk == VK_RETURN) {
             if (!allowEmpty && draft.empty()) {
                 footer = L"输入不能为空，Enter保存  Esc取消";
+                writeFooterHint(footer, AMBER);
+                paintConfigInputLine(layout, draft);
                 continue;
             }
             return finish({false, wstring_to_utf8(draft), false});
@@ -182,11 +207,15 @@ InputResult readConfigValue(const std::wstring& title,
         if (vk == VK_BACK) {
             if (!draft.empty()) draft.pop_back();
             footer = L"Enter保存  Esc取消";
+            writeFooterHint(footer, AMBER);
+            paintConfigInputLine(layout, draft);
             continue;
         }
         if (ch >= L' ' && draft.size() < 512) {
             draft.push_back(ch);
             footer = L"Enter保存  Esc取消";
+            writeFooterHint(footer, AMBER);
+            paintConfigInputLine(layout, draft);
         }
     }
 }
@@ -337,8 +366,9 @@ int renderGitHubSettingsPage(const gh::GitHubBackupConfig& config) {
     int rightW = shell.x + shell.w - rightX - 6;
     int panelH = 12;
     int menuY = topY + panelH + 1;
-    int menuH = shell.y + shell.h - menuY - 4;
-    if (menuH < 10) menuH = 10;
+    int menuBottomLimit = shell.y + shell.h - 4;
+    int menuH = menuBottomLimit - menuY + 1;
+    if (menuH < 3) menuH = 3;
     int menuW = shell.w - 16;
 
     drawSingleBox(leftX, topY, leftW, panelH);
@@ -383,7 +413,7 @@ int renderGitHubSettingsPage(const gh::GitHubBackupConfig& config) {
         {L"0. 返回", true},
     };
 
-    return menuSelectInRegion(leftX + 2, menuY + 1, menuW, menuH - 2, items, 0);
+    return menuSelectScrollableInRegion(leftX + 2, menuY + 1, menuW, menuH - 2, items, 0);
 }
 
 int renderProxyPage(const gh::GitHubBackupConfig& config) {
