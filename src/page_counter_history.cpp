@@ -1,5 +1,6 @@
 #include "page_counter_history.h"
 
+#include "backup/save_coordinator.h"
 #include "diary_store.h"
 #include "page_status.h"
 #include "ui_render.h"
@@ -9,6 +10,13 @@
 #include <vector>
 
 namespace {
+
+void showSaveIssueIfNeeded(const backup::SaveResult& result) {
+    if (result.localOk && !(result.backup.attempted && !result.backup.ok)) return;
+    showFullScreenMessage(result.localOk ? L"SAVE COMPLETE" : L"SAVE FAILED",
+                          {utf8_to_wstring(result.message)});
+    pauseScreen();
+}
 
 struct CounterHistoryLayout {
     int pathX;
@@ -173,7 +181,7 @@ std::vector<HistoryItem> buildHistoryItems(const DiaryStore& store) {
 
 } // namespace
 
-void browseCounterHistory(DiaryStore& store, const std::string& password, const char* diaryPath) {
+void browseCounterHistory(DiaryStore& store, backup::SaveCoordinator& saver) {
     int stage = 0;
     int selYear = 0;
     int selMonth = 0;
@@ -296,7 +304,8 @@ void browseCounterHistory(DiaryStore& store, const std::string& password, const 
                 int newCount = store.getCounter() - 1;
                 if (newCount < 0) newCount = 0;
                 store.setCounter(newCount);
-                store.save(diaryPath, password);
+                backup::SaveResult saveResult = saver.save(backup::SaveReason::CounterChange);
+                showSaveIssueIfNeeded(saveResult);
                 showFullScreenMessage(L"RECORD DELETED", {L"[该条触发记录已删除，计数器已扣减]"});
                 pauseScreen();
                 break;

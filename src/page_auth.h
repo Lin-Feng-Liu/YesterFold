@@ -4,7 +4,9 @@
 
 #include <string>
 
+namespace backup { class SaveCoordinator; }
+
 std::string readPassword(const std::string& prompt);
 std::string readLoginPassword(int failedAttempts, int maxAttempts);
 InputResult readPasswordCancelable(const std::string& prompt);
-void changePasswordInteractive(const std::string& currentPass, const char* diaryPath);
+bool changePasswordInteractive(const std::string& currentPass, backup::SaveCoordinator& saver);

@@ -1,6 +1,7 @@
 #include "page_date.h"
 
 #include "activity_log.h"
+#include "backup/save_coordinator.h"
 #include "diary_editor.h"
 #include "diary_store.h"
 #include "page_status.h"
@@ -66,6 +67,22 @@ struct DateEntryPageLayout {
     int statusY;
     RegionMenuLayout menu;
 };
+
+backup::SaveResult saveDateEdit(backup::SaveCoordinator& saver) {
+    backup::SaveResult result = saver.save(backup::SaveReason::DateEdit);
+    if (!result.localOk || (result.backup.attempted && !result.backup.ok)) {
+        showFullScreenMessage(result.localOk ? L"SAVE COMPLETE" : L"SAVE FAILED",
+                              {utf8_to_wstring(result.message)});
+        pauseScreen();
+    }
+    return result;
+}
+
+std::wstring statusAfterSave(const std::wstring& okStatus, const backup::SaveResult& result) {
+    if (!result.localOk) return L">> SAVE FAILED";
+    if (result.backup.attempted && !result.backup.ok) return okStatus + L" / CLOUD BACKUP FAILED";
+    return okStatus;
+}
 
 std::wstring formatDateW(int year, int month, int day) {
     return utf8_to_wstring(std::to_string(year) + "/" + std::to_string(month) + "/" + std::to_string(day));
@@ -385,7 +402,7 @@ int confirmDateEntryAction(const DateEntryPageLayout& layout,
                               boxW - 4, 2, items, 0);
 }
 
-void editDateEntryPage(DiaryStore& store, const std::string& password, const char* diaryPath, size_t entryIdx) {
+void editDateEntryPage(DiaryStore& store, backup::SaveCoordinator& saver, size_t entryIdx) {
     DateEntryPageLayout layout = renderDateEntryPage(store.entries()[entryIdx], true);
     bool pageInvalidated = false;
     std::wstring statusText = L">> ENTRY OPERATIONS READY";
@@ -450,8 +467,8 @@ void editDateEntryPage(DiaryStore& store, const std::string& password, const cha
             EditorResult er = openDiaryEditor(oldW, cfg);
             if (er.confirmed) {
                 entry["segments"][segIdx]["content"] = wstring_to_utf8(er.content);
-                store.save(diaryPath, password);
-                statusText = L">> SEGMENT UPDATED";
+                backup::SaveResult saveResult = saveDateEdit(saver);
+                statusText = statusAfterSave(L">> SEGMENT UPDATED", saveResult);
             } else {
                 statusText = L">> EDIT CANCELLED";
                 statusAttr = AMBER_DIM;
@@ -485,8 +502,8 @@ void editDateEntryPage(DiaryStore& store, const std::string& password, const cha
                     newSeg["time"] = newTime;
                     newSeg["content"] = wstring_to_utf8(er.content);
                     entry["segments"].push_back(newSeg);
-                    store.save(diaryPath, password);
-                    statusText = L">> SEGMENT ADDED";
+                    backup::SaveResult saveResult = saveDateEdit(saver);
+                    statusText = statusAfterSave(L">> SEGMENT ADDED", saveResult);
                 } else {
                     statusText = L">> ADD CANCELLED: EMPTY INPUT";
                     statusAttr = AMBER_DIM;
@@ -534,11 +551,11 @@ void editDateEntryPage(DiaryStore& store, const std::string& password, const cha
             entry["segments"].erase(segIdx);
             if (entry["segments"].empty()) {
                 store.removeEntry(entryIdx);
-                store.save(diaryPath, password);
+                saveDateEdit(saver);
                 return;
             }
-            store.save(diaryPath, password);
-            statusText = L">> SEGMENT DELETED";
+            backup::SaveResult saveResult = saveDateEdit(saver);
+            statusText = statusAfterSave(L">> SEGMENT DELETED", saveResult);
             continue;
         }
 
@@ -562,7 +579,7 @@ void editDateEntryPage(DiaryStore& store, const std::string& password, const cha
             }
 
             store.removeEntry(entryIdx);
-            store.save(diaryPath, password);
+            saveDateEdit(saver);
             return;
         }
     }
@@ -570,7 +587,7 @@ void editDateEntryPage(DiaryStore& store, const std::string& password, const cha
 
 } // namespace
 
-void editByDate(DiaryStore& store, const std::string& password, const char* diaryPath) {
+void editByDate(DiaryStore& store, backup::SaveCoordinator& saver) {
     int stage = 0;
     int selYear = 0;
     int selMonth = 0;
@@ -711,7 +728,7 @@ void editByDate(DiaryStore& store, const std::string& password, const char* diar
             stage = 2;
         } else {
             size_t entryIdx = entryIndices[choice - 1];
-            editDateEntryPage(store, password, diaryPath, entryIdx);
+            editDateEntryPage(store, saver, entryIdx);
             selectorLayout = renderDateSelectorPageFrame(true);
         }
     }

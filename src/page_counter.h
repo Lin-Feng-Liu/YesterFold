@@ -3,5 +3,6 @@
 #include <string>
 
 class DiaryStore;
+namespace backup { class SaveCoordinator; }
 
-void counterPage(DiaryStore& store, const std::string& password, const char* diaryPath);
+void counterPage(DiaryStore& store, backup::SaveCoordinator& saver);

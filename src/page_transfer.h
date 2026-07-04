@@ -3,9 +3,9 @@
 #include <string>
 
 class DiaryStore;
+namespace backup { class SaveCoordinator; }
 
 void exportImportMenu(DiaryStore& store,
-                      const std::string& password,
-                      const char* diaryPath,
+                      backup::SaveCoordinator& saver,
                       const char* exportPath,
                       const char* importPath);

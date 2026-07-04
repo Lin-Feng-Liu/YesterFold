@@ -16,6 +16,8 @@
 #include "page_today.h"
 #include "page_date.h"
 #include "page_backup.h"
+#include "backup/save_coordinator.h"
+#include "backup/github_backup/github_backup_provider.h"
 
 static const char* DIARY_PATH       = "data\\diary.enc";
 static const char* EXPORT_TXT_PATH  = "data\\export_diary.txt";
@@ -26,7 +28,11 @@ static const int MODE_SWITCH = 1;
 
 // ─── 主循环 ───
 
-static void mainLoop(DiaryStore& store, const std::string& password) {
+static void mainLoop(DiaryStore& store, std::string& password) {
+    github_backup::GitHubBackupProvider githubProvider;
+    backup::BackupCoordinator backupCoordinator({&githubProvider});
+    backup::SaveCoordinator saver(store, password, DIARY_PATH, backupCoordinator);
+
     while (true) {
         int choice = selectMainPage(store, DIARY_PATH);
         if (choice == MENU_ESC) {
@@ -35,30 +41,41 @@ static void mainLoop(DiaryStore& store, const std::string& password) {
 
         switch (choice) {
             case 0:  // 写入/编辑今日
-                writeOrEditToday(store, password, DIARY_PATH);
+                writeOrEditToday(store, saver);
                 break;
             case 1:  // 查看全部
                 viewAllDiaries(store);
                 break;
             case 2:  // 按日期编辑
-                editByDate(store, password, DIARY_PATH);
+                editByDate(store, saver);
                 break;
             case 3:  // 导出/导入
-                exportImportMenu(store, password, DIARY_PATH, EXPORT_TXT_PATH, IMPORT_TXT_PATH);
+                exportImportMenu(store, saver, EXPORT_TXT_PATH, IMPORT_TXT_PATH);
                 break;
             case 4:  // 修改密码
-                changePasswordInteractive(password, DIARY_PATH);
+                changePasswordInteractive(password, saver);
                 break;
             case 5:  // 神秘计数器
-                counterPage(store, password, DIARY_PATH);
+                counterPage(store, saver);
                 break;
             case 6:  // 云端备份
-                backupPage();
+                backupPage(saver, backupCoordinator);
                 break;
             case 7:  // 保存并退出
-                store.save(DIARY_PATH, password);
+            {
+                backup::SaveResult result = saver.save(backup::SaveReason::Exit);
+                if (!result.localOk) {
+                    showFullScreenMessage(L"SAVE FAILED", {utf8_to_wstring(result.message)});
+                    pauseScreen();
+                    break;
+                }
+                if (result.backup.attempted && !result.backup.ok) {
+                    showFullScreenMessage(L"SAVE COMPLETE", {utf8_to_wstring(result.message)});
+                    pauseScreen();
+                }
                 wprintln(L"\n[日记已保存，再见!]  (^_^)");
                 return;
+            }
         }
     }
 }

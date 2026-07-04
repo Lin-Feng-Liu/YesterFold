@@ -1,5 +1,6 @@
 #include "page_today.h"
 
+#include "backup/save_coordinator.h"
 #include "diary_editor.h"
 #include "diary_store.h"
 #include "page_status.h"
@@ -8,7 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
-void writeOrEditToday(DiaryStore& store, const std::string& password, const char* diaryPath) {
+void writeOrEditToday(DiaryStore& store, backup::SaveCoordinator& saver) {
     int year, month, day;
     getCurrentDate(year, month, day);
     std::string currentTime = getCurrentTimeStr();
@@ -80,8 +81,9 @@ void writeOrEditToday(DiaryStore& store, const std::string& password, const char
 
         if (!trimmed.empty()) {
             store.entries()[idx]["segments"].back()["content"] = wstring_to_utf8(result.content);
-            store.save(diaryPath, password);
-            showFullScreenMessage(L"WRITE COMPLETE", {L"[日记已保存]"});
+            backup::SaveResult saveResult = saver.save(backup::SaveReason::TodayEdit);
+            showFullScreenMessage(saveResult.localOk ? L"WRITE COMPLETE" : L"SAVE FAILED",
+                                  {utf8_to_wstring(saveResult.message)});
             pauseScreen();
         } else {
             auto& segs = store.entries()[idx]["segments"];
@@ -92,7 +94,11 @@ void writeOrEditToday(DiaryStore& store, const std::string& password, const char
             } else {
                 showFullScreenMessage(L"WRITE SKIPPED", {L"[未输入新内容，保留已有记录]"});
             }
-            store.save(diaryPath, password);
+            backup::SaveResult saveResult = saver.save(backup::SaveReason::TodayEdit);
+            if (!saveResult.localOk || (saveResult.backup.attempted && !saveResult.backup.ok)) {
+                showFullScreenMessage(saveResult.localOk ? L"SAVE COMPLETE" : L"SAVE FAILED",
+                                      {utf8_to_wstring(saveResult.message)});
+            }
             pauseScreen();
         }
     } else {

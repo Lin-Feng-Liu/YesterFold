@@ -29,6 +29,7 @@ enum class SaveReason {
 struct BackupResult {
     bool ok = false;
     std::string message;
+    bool attempted = false;
 };
 
 }

@@ -1,8 +1,12 @@
 #include "page_backup.h"
 
+#include "backup/backup_coordinator.h"
 #include "backup/backup_profile_store.h"
+#include "backup/save_coordinator.h"
 #include "backup/github_backup/github_backup_config.h"
+#include "backup/github_backup/github_backup_secret.h"
 #include "backup/github_backup/github_backup_state.h"
+#include "page_auth.h"
 #include "page_status.h"
 #include "ui_render.h"
 
@@ -56,6 +60,10 @@ std::wstring proxyLabel(const gh::GitHubBackupConfig& config) {
     return L"不使用";
 }
 
+std::wstring tokenLabel() {
+    return gh::hasGitHubBackupToken() ? L"已设置" : L"未设置";
+}
+
 bool isGitHubConfigured(const gh::GitHubBackupConfig& config) {
     return !config.owner.empty() &&
            !config.repo.empty() &&
@@ -88,6 +96,13 @@ void showBackupMessage(const std::wstring& title,
     showFullScreenMessage(title, lines, L"按任意键继续...");
     pauseScreen();
     resetFooterHintRegion();
+}
+
+void showBackupResult(const std::wstring& title, const backup::BackupResult& result) {
+    std::wstring line = result.message.empty()
+        ? (result.ok ? L"操作完成。" : L"操作失败。")
+        : utf8_to_wstring(result.message);
+    showBackupMessage(title, {line});
 }
 
 InputResult readConfigValue(const std::wstring& title,
@@ -135,7 +150,7 @@ InputResult readConfigValue(const std::wstring& title,
         writeAtColor(inputX, inputY, padOrTrimText(shown, inputW), AMBER);
 
         setFooterHintRegion(shell.x + 1, shell.y + shell.h - 2, shell.w - 2);
-        writeAtColor(shell.x + 2, shell.y + shell.h - 3, L"输入配置值；Token 不在此阶段保存", AMBER_DIM);
+        writeAtColor(shell.x + 2, shell.y + shell.h - 3, L"输入配置值，Enter 保存。", AMBER_DIM);
         writeFooterHint(footer, AMBER);
 
         int cursorOffset = std::min(inputW - 1, displayColumns(shown));
@@ -244,7 +259,7 @@ int renderBackupHomePage(const backup::BackupProfile& profile,
         {menuLine(L"1. 选择备份方式        GitHub", menuW), true},
         {L"2. 云端配置", true},
         {menuLine(L"3. 备份策略            " + triggerLabel(profile.trigger), menuW), true},
-        {menuLine(L"4. 立即备份            页面阶段显示未实现", menuW), true},
+        {menuLine(L"4. 立即备份            上传当前密文", menuW), true},
         {menuLine(L"5. 查看最近状态", menuW), true},
         {L"0. 返回", true},
     };
@@ -344,11 +359,11 @@ int renderGitHubSettingsPage(const gh::GitHubBackupConfig& config) {
     writeWrappedPanelLines(leftX + 2, topY + 1, leftW - 4, panelH - 2, configLines, AMBER);
 
     std::vector<std::wstring> tokenLines = {
-        L"Token : 未设置",
+        L"Token : " + tokenLabel(),
         L"",
-        L"页面阶段不接真实 token。",
-        L"不会把 token 明文写入配置。",
-        L"后续阶段应使用 Windows Credential Manager。",
+        L"Token 保存到 Windows Credential Manager。",
+        L"配置 JSON 不保存 token 明文。",
+        L"测试连接会验证 token、仓库和 branch。",
     };
     writeWrappedPanelLines(rightX + 2, topY + 1, rightW - 4, panelH - 2, tokenLines, AMBER);
 
@@ -362,9 +377,9 @@ int renderGitHubSettingsPage(const gh::GitHubBackupConfig& config) {
         {menuLine(L"2. GitHub Repo         " + valueOrUnset(config.repo), menuW), true},
         {menuLine(L"3. Branch              " + valueOrUnset(config.branch), menuW), true},
         {menuLine(L"4. Remote Path         " + valueOrUnset(config.remotePath), menuW), true},
-        {L"5. Token               未设置 / 页面阶段未实现", true},
+        {menuLine(L"5. Token               " + tokenLabel(), menuW), true},
         {menuLine(L"6. Proxy               " + proxyLabel(config), menuW), true},
-        {L"7. 测试连接            页面阶段显示未实现", true},
+        {L"7. 测试连接            真实验证", true},
         {L"0. 返回", true},
     };
 
@@ -385,8 +400,8 @@ int renderProxyPage(const gh::GitHubBackupConfig& config) {
     std::vector<std::wstring> lines = {
         L"当前代理 : " + proxyLabel(config),
         L"",
-        L"代理设置只用于后续 GitHub Adapter。",
-        L"本阶段不修改系统代理、环境变量或 git config。",
+        L"代理设置只用于 GitHub HTTPS 请求。",
+        L"不会修改系统代理、环境变量或 git config。",
     };
     writeWrappedPanelLines(boxX + 2, boxY + 1, boxW - 4, 6, lines, AMBER);
 
@@ -417,8 +432,8 @@ int renderTriggerPage(const backup::BackupProfile& profile) {
     std::vector<std::wstring> lines = {
         L"当前策略 : " + triggerLabel(profile.trigger),
         L"",
-        L"第一步只保存策略选择。",
-        L"自动触发会在后续保存协调阶段接入。",
+        L"自动触发由 SaveCoordinator 完成本地保存后调度。",
+        L"本地保存失败时不会触发云备份。",
     };
     writeWrappedPanelLines(boxX + 2, boxY + 1, boxW - 4, 6, lines, AMBER);
 
@@ -462,8 +477,6 @@ void showRecentStatusPage() {
         L"Last commit sha   : " + valueOrUnset(state.lastCommitSha),
         L"Last remote sha   : " + valueOrUnset(state.lastRemoteFileSha),
         L"Last error        : " + (state.lastError.empty() ? L"无" : utf8_to_wstring(state.lastError)),
-        L"",
-        L"页面阶段只读取本地状态缓存，不发起网络请求。",
     };
     showBackupMessage(L"GITHUB BACKUP STATUS", lines);
 }
@@ -547,7 +560,28 @@ void proxyPage() {
     }
 }
 
-void githubSettingsPage() {
+void saveGitHubTokenPage() {
+    InputResult tokenInput = readPasswordCancelable("输入 GitHub token (Esc 取消): ");
+    if (tokenInput.cancelled || tokenInput.resized) return;
+
+    if (tokenInput.value.empty()) {
+        showBackupMessage(L"GITHUB TOKEN", {L"token 不能为空。"});
+        return;
+    }
+
+    std::string error;
+    bool ok = gh::saveGitHubBackupToken(tokenInput.value, error);
+    gh::clearSensitiveString(tokenInput.value);
+
+    if (!ok) {
+        showBackupMessage(L"GITHUB TOKEN", {utf8_to_wstring(error)});
+        return;
+    }
+
+    showBackupMessage(L"GITHUB TOKEN", {L"Token 已保存到 Windows Credential Manager。"});
+}
+
+void githubSettingsPage(backup::BackupCoordinator& backupCoordinator) {
     while (true) {
         gh::GitHubBackupConfig config = gh::loadGitHubBackupConfig();
         int choice = renderGitHubSettingsPage(config);
@@ -575,22 +609,17 @@ void githubSettingsPage() {
             config.remotePath = res.value;
             saveGitHubConfigWithMessage(config);
         } else if (choice == 4) {
-            showBackupMessage(L"GITHUB TOKEN", {
-                L"页面阶段未实现 token 设置。",
-                L"不会把 token 明文保存到 JSON。",
-            });
+            saveGitHubTokenPage();
         } else if (choice == 5) {
             proxyPage();
         } else if (choice == 6) {
-            showBackupMessage(L"GITHUB TEST", {
-                L"测试连接将在后续 GitHub Adapter 阶段实现。",
-                L"当前不会发起任何网络请求。",
-            });
+            backup::BackupResult result = backupCoordinator.testConnection();
+            showBackupResult(L"GITHUB TEST", result);
         }
     }
 }
 
-void backupProvidersPage() {
+void backupProvidersPage(backup::BackupCoordinator& backupCoordinator) {
     while (true) {
         backup::BackupProfile profile = backup::loadBackupProfile();
         gh::GitHubBackupConfig config = gh::loadGitHubBackupConfig();
@@ -599,7 +628,7 @@ void backupProvidersPage() {
         if (choice == MENU_ESC || choice == 4) break;
 
         if (choice == 0) {
-            githubSettingsPage();
+            githubSettingsPage(backupCoordinator);
         } else if (choice == 1) {
             showProviderUnavailable(L"OneDrive");
         } else if (choice == 2) {
@@ -612,7 +641,7 @@ void backupProvidersPage() {
 
 }
 
-void backupPage() {
+void backupPage(backup::SaveCoordinator& saver, backup::BackupCoordinator& backupCoordinator) {
     while (true) {
         backup::BackupProfile profile = backup::loadBackupProfile();
         gh::GitHubBackupConfig config = gh::loadGitHubBackupConfig();
@@ -624,14 +653,12 @@ void backupPage() {
         if (choice == 0) {
             chooseBackupProvider();
         } else if (choice == 1) {
-            backupProvidersPage();
+            backupProvidersPage(backupCoordinator);
         } else if (choice == 2) {
             triggerPage();
         } else if (choice == 3) {
-            showBackupMessage(L"BACKUP NOW", {
-                L"立即备份将在后续上传阶段实现。",
-                L"当前不会读取或上传 diary.enc。",
-            });
+            backup::BackupResult result = saver.backupNow(backup::SaveReason::ManualBackup);
+            showBackupResult(L"BACKUP NOW", result);
         } else if (choice == 4) {
             showRecentStatusPage();
         }

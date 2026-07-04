@@ -1,5 +1,6 @@
 #include "page_counter.h"
 
+#include "backup/save_coordinator.h"
 #include "diary_store.h"
 #include "page_status.h"
 #include "page_counter_history.h"
@@ -11,6 +12,13 @@
 #include <windows.h>
 
 namespace {
+
+void showSaveIssueIfNeeded(const backup::SaveResult& result) {
+    if (result.localOk && !(result.backup.attempted && !result.backup.ok)) return;
+    showFullScreenMessage(result.localOk ? L"SAVE COMPLETE" : L"SAVE FAILED",
+                          {utf8_to_wstring(result.message)});
+    pauseScreen();
+}
 
 InputResult readLineCancelable(const std::string& prompt, bool allowEmpty = false) {
     DWORD oldMode;
@@ -77,7 +85,7 @@ std::vector<std::wstring> buildCounterHistoryLines(const std::vector<std::string
 
 }
 
-void counterPage(DiaryStore& store, const std::string& password, const char* diaryPath) {
+void counterPage(DiaryStore& store, backup::SaveCoordinator& saver) {
     while (true) {
         int count = store.getCounter();
         std::vector<std::string> history = store.getCounterHistory();
@@ -132,7 +140,8 @@ void counterPage(DiaryStore& store, const std::string& password, const char* dia
         if (choice == 0) {
             store.setCounter(count + 1);
             store.pushCounterHistory(getCurrentTimestampStr());
-            store.save(diaryPath, password);
+            backup::SaveResult saveResult = saver.save(backup::SaveReason::CounterChange);
+            showSaveIssueIfNeeded(saveResult);
         } else if (choice == 1) {
             auto scRes = readLineCancelable("输入新次数 (非负整数, Esc 取消): ");
             if (scRes.cancelled || scRes.value.empty()) continue;
@@ -160,11 +169,14 @@ void counterPage(DiaryStore& store, const std::string& password, const char* dia
 
             store.setCounter(newVal);
             store.pushCounterHistory(getCurrentTimestampStr());
-            store.save(diaryPath, password);
-            showFullScreenMessage(L"COUNTER UPDATED", {L"[计数器已更新]"});
+            backup::SaveResult saveResult = saver.save(backup::SaveReason::CounterChange);
+            showFullScreenMessage(saveResult.localOk ? L"COUNTER UPDATED" : L"SAVE FAILED",
+                                  {saveResult.localOk && !(saveResult.backup.attempted && !saveResult.backup.ok)
+                                       ? L"[计数器已更新]"
+                                       : utf8_to_wstring(saveResult.message)});
             pauseScreen();
         } else if (choice == 2) {
-            browseCounterHistory(store, password, diaryPath);
+            browseCounterHistory(store, saver);
         }
     }
 }

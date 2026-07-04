@@ -1,5 +1,6 @@
 #include "page_transfer.h"
 
+#include "backup/save_coordinator.h"
 #include "diary_format.h"
 #include "diary_store.h"
 #include "ui_render.h"
@@ -50,8 +51,7 @@ void exportDiary(const DiaryStore& store, const char* exportPath) {
 }
 
 void importDiary(DiaryStore& store,
-                 const std::string& password,
-                 const char* diaryPath,
+                 backup::SaveCoordinator& saver,
                  const char* importPath) {
     std::vector<MenuItem> importModeItems = {
         {L"--- 导入方式 ---", false},
@@ -352,15 +352,14 @@ void importDiary(DiaryStore& store,
         }
     }
 
-    store.save(diaryPath, password);
-    wprintln(L"[导入完成，已保存]  (^_^)" );
+    backup::SaveResult saveResult = saver.save(backup::SaveReason::Import);
+    wprintln(utf8_to_wstring(saveResult.message));
 }
 
 }
 
 void exportImportMenu(DiaryStore& store,
-                      const std::string& password,
-                      const char* diaryPath,
+                      backup::SaveCoordinator& saver,
                       const char* exportPath,
                       const char* importPath) {
     while (true) {
@@ -423,7 +422,7 @@ void exportImportMenu(DiaryStore& store,
             exportDiary(store, exportPath);
             pauseScreen();
         } else if (choice == 1) {
-            importDiary(store, password, diaryPath, importPath);
+            importDiary(store, saver, importPath);
             pauseScreen();
         } else {
             break;

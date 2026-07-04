@@ -3,5 +3,6 @@
 #include <string>
 
 class DiaryStore;
+namespace backup { class SaveCoordinator; }
 
-void browseCounterHistory(DiaryStore& store, const std::string& password, const char* diaryPath);
+void browseCounterHistory(DiaryStore& store, backup::SaveCoordinator& saver);

@@ -1,6 +1,6 @@
 #include "page_auth.h"
 
-#include "diary_store.h"
+#include "backup/save_coordinator.h"
 #include "page_status.h"
 
 #include <algorithm>
@@ -194,26 +194,26 @@ InputResult readPasswordCancelable(const std::string& prompt) {
     );
 }
 
-void changePasswordInteractive(const std::string& currentPass, const char* diaryPath) {
+bool changePasswordInteractive(const std::string& currentPass, backup::SaveCoordinator& saver) {
     CenteredRect shell = drawTerminalShell(L"PASSWORD.UPDATE // LOCAL_DIARY_ENV", true);
     setFooterHintRegion(shell.x + 1, shell.y + shell.h - 2, shell.w - 2);
 
     auto vRes = readPasswordCancelable("输入当前密码确认身份 (Esc 取消): ");
-    if (vRes.cancelled) { resetFooterHintRegion(); return; }
+    if (vRes.cancelled) { resetFooterHintRegion(); return false; }
     if (vRes.value != currentPass) {
         showFullScreenMessage(L"VERIFY FAILED", {L"身份验证失败!"});
         sodium_memzero(vRes.value.data(), vRes.value.size());
         resetFooterHintRegion();
-        return;
+        return false;
     }
     sodium_memzero(vRes.value.data(), vRes.value.size());
 
     auto nRes = readPasswordCancelable("输入新密码 (Esc 取消): ");
-    if (nRes.cancelled) { resetFooterHintRegion(); return; }
+    if (nRes.cancelled) { resetFooterHintRegion(); return false; }
     std::string newPass = nRes.value;
 
     auto cRes = readPasswordCancelable("确认新密码 (Esc 取消): ");
-    if (cRes.cancelled) { sodium_memzero(newPass.data(), newPass.size()); resetFooterHintRegion(); return; }
+    if (cRes.cancelled) { sodium_memzero(newPass.data(), newPass.size()); resetFooterHintRegion(); return false; }
     std::string newPassConfirm = cRes.value;
 
     if (newPass != newPassConfirm) {
@@ -221,20 +221,18 @@ void changePasswordInteractive(const std::string& currentPass, const char* diary
         sodium_memzero(newPass.data(), newPass.size());
         sodium_memzero(newPassConfirm.data(), newPassConfirm.size());
         resetFooterHintRegion();
-        return;
+        return false;
     }
     sodium_memzero(newPassConfirm.data(), newPassConfirm.size());
 
-    DiaryStore store;
-    if (store.load(diaryPath, currentPass)) {
-        if (store.save(diaryPath, newPass)) {
-            showFullScreenMessage(L"PASSWORD UPDATED", {L"[密码已修改]  (^_^)"});
-        } else {
-            showFullScreenMessage(L"SAVE FAILED", {L"[保存失败!]"});
-        }
+    backup::SaveResult result = saver.saveWithNewPassword(newPass);
+    bool changed = result.localOk;
+    if (result.localOk) {
+        showFullScreenMessage(L"PASSWORD UPDATED", {utf8_to_wstring(result.message)});
     } else {
-        showFullScreenMessage(L"DECRYPT FAILED", {L"[解密失败，密码修改未完成]"});
+        showFullScreenMessage(L"SAVE FAILED", {utf8_to_wstring(result.message)});
     }
     sodium_memzero(newPass.data(), newPass.size());
     resetFooterHintRegion();
+    return changed;
 }
