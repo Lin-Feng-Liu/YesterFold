@@ -363,6 +363,10 @@ backup::BackupProviderKind GitHubBackupProvider::kind() const {
     return backup::BackupProviderKind::GitHub;
 }
 
+backup::BackupResult GitHubBackupProvider::recordFailure(const std::string& message) {
+    return failResult(message);
+}
+
 backup::BackupResult GitHubBackupProvider::testConnection() {
     GitHubBackupConfig config = loadGitHubBackupConfig();
 

@@ -44,7 +44,7 @@ SaveResult SaveCoordinator::saveUsingPassword(SaveReason reason, const std::stri
     result.localMessage = result.localOk ? "本地已保存。" : "本地保存失败。";
 
     if (result.localOk) {
-        result.backup = backupCoordinator_.afterLocalSave(diaryPath_, reason);
+        result.backup = backupCoordinator_.afterLocalSave(store_, diaryPath_, reason);
     }
 
     result.message = buildSaveMessage(result);
@@ -65,7 +65,24 @@ SaveResult SaveCoordinator::saveWithNewPassword(const std::string& newPassword) 
 }
 
 BackupResult SaveCoordinator::backupNow(SaveReason reason) {
-    return backupCoordinator_.backupNow(diaryPath_, reason);
+    return backupCoordinator_.backupNow(store_, diaryPath_, reason);
+}
+
+bool SaveCoordinator::hasCloudBackupPassword() const {
+    return !store_.cloudBackupPassword().empty();
+}
+
+bool SaveCoordinator::verifyPassword(const std::string& password) const {
+    return password == password_;
+}
+
+SaveResult SaveCoordinator::saveCloudBackupPassword(const std::string& newPassword) {
+    std::string previous = store_.cloudBackupPassword();
+    store_.setCloudBackupPassword(newPassword);
+    SaveResult result = save(SaveReason::PasswordChange);
+    if (!result.localOk) store_.setCloudBackupPassword(previous);
+    secureZeroString(previous);
+    return result;
 }
 
 }

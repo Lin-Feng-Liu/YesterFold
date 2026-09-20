@@ -7,6 +7,8 @@
 #include <string>
 #include <vector>
 
+class DiaryStore;
+
 namespace backup {
 
 using BackupStartingCallback = std::function<void(BackupProviderKind, SaveReason)>;
@@ -18,16 +20,16 @@ public:
     void setProviders(std::vector<BackupProvider*> providers);
     void setBackupStartingCallback(BackupStartingCallback callback);
 
-    BackupResult afterLocalSave(const std::string& diaryPath, SaveReason reason);
-    BackupResult backupNow(const std::string& diaryPath, SaveReason reason = SaveReason::ManualBackup);
+    BackupResult afterLocalSave(const DiaryStore& store, const std::string& diaryPath, SaveReason reason);
+    BackupResult backupNow(const DiaryStore& store, const std::string& diaryPath,
+                           SaveReason reason = SaveReason::ManualBackup);
     BackupResult testConnection();
 
 private:
     BackupProvider* findProvider(BackupProviderKind kind) const;
     bool shouldBackupAfterLocalSave(BackupTrigger trigger, SaveReason reason) const;
-    BackupResult runActiveProviderUpload(const std::string& diaryPath,
-                                         SaveReason reason,
-                                         bool requireEnabled);
+    BackupResult runActiveProviderUpload(const DiaryStore& store, const std::string& diaryPath,
+                                         SaveReason reason);
 
     std::vector<BackupProvider*> providers_;
     BackupStartingCallback onBackupStarting_;

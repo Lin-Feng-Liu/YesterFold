@@ -4,6 +4,31 @@
 #include <iostream>
 #include <algorithm>
 #include <cstddef>
+#include <windows.h>
+
+DiaryStore::~DiaryStore() {
+    auto it = data_.find("cloud_backup_password");
+    if (it != data_.end() && it->is_string()) {
+        auto& password = it->get_ref<std::string&>();
+        sodium_memzero(password.data(), password.size());
+    }
+}
+
+const std::string& DiaryStore::cloudBackupPassword() const {
+    static const std::string empty;
+    auto it = data_.find("cloud_backup_password");
+    return it == data_.end() ? empty : it->get_ref<const std::string&>();
+}
+
+void DiaryStore::setCloudBackupPassword(const std::string& password) {
+    auto it = data_.find("cloud_backup_password");
+    if (it != data_.end() && it->is_string()) {
+        auto& previous = it->get_ref<std::string&>();
+        sodium_memzero(previous.data(), previous.size());
+    }
+    if (password.empty()) data_.erase("cloud_backup_password");
+    else data_["cloud_backup_password"] = password;
+}
 
 bool DiaryStore::load(const std::string& filePath, const std::string& password) {
     loaded_ = false;
@@ -23,10 +48,16 @@ bool DiaryStore::load(const std::string& filePath, const std::string& password) 
 
     try {
         data_ = nlohmann::json::parse(plaintext.value());
+        sodium_memzero(plaintext->data(), plaintext->size());
+        // A malformed key must never be treated as an unconfigured backup.
+        if (data_.contains("cloud_backup_password") &&
+            (!data_["cloud_backup_password"].is_string() ||
+             cloudBackupPassword().find('\0') != std::string::npos)) return false;
         loaded_ = true;
         return true;
-    } catch (const nlohmann::json::exception& e) {
-        std::cerr << "JSON 解析错误: " << e.what() << std::endl;
+    } catch (const nlohmann::json::exception&) {
+        sodium_memzero(plaintext->data(), plaintext->size());
+        std::cerr << "日记数据格式错误。" << std::endl;
         return false;
     }
 }
@@ -41,15 +72,26 @@ bool DiaryStore::save(const std::string& filePath, const std::string& password) 
         encrypted = crypto::encryptFile(jsonStr, password.c_str());
     } catch (const std::exception& e) {
         std::cerr << "加密失败: " << e.what() << std::endl;
+        sodium_memzero(jsonStr.data(), jsonStr.size());
         return false;
     }
+    sodium_memzero(jsonStr.data(), jsonStr.size());
 
-    std::ofstream file(filePath, std::ios::binary | std::ios::trunc);
+    // Replace only a complete ciphertext, so a failed key change preserves the diary.
+    unsigned char random[16];
+    randombytes_buf(random, sizeof random);
+    char suffix[33];
+    sodium_bin2hex(suffix, sizeof suffix, random, sizeof random);
+    std::string pendingPath = filePath + "." + suffix + ".tmp";
+    std::ofstream file(pendingPath, std::ios::binary | std::ios::trunc);
     if (!file.is_open()) return false;
 
     file.write(reinterpret_cast<const char*>(encrypted.data()), encrypted.size());
     file.close();
-    return file.good();
+    bool ok = file.good() && MoveFileExA(pendingPath.c_str(), filePath.c_str(),
+                                        MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!ok) DeleteFileA(pendingPath.c_str());
+    return ok;
 }
 
 void DiaryStore::initEmpty() {

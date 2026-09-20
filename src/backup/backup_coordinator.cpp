@@ -1,10 +1,37 @@
 #include "backup_coordinator.h"
 
 #include "backup_profile_store.h"
+#include "../diary_store.h"
 
+#include <windows.h>
 #include <utility>
 
 namespace backup {
+
+namespace {
+
+struct TemporaryBackup {
+    std::string path;
+
+    ~TemporaryBackup() {
+        if (!path.empty()) DeleteFileA(path.c_str());
+    }
+
+    bool create() {
+        char directory[MAX_PATH + 1];
+        DWORD length = GetTempPathA(sizeof directory, directory);
+        if (!length || length >= sizeof directory) return false;
+        char file[MAX_PATH + 1];
+        if (!GetTempFileNameA(directory, "yfb", 0, file)) return false;
+        path = file;
+        std::string encryptedPath = path + ".enc";
+        if (!MoveFileA(path.c_str(), encryptedPath.c_str())) return false;
+        path = std::move(encryptedPath);
+        return true;
+    }
+};
+
+}
 
 BackupCoordinator::BackupCoordinator(std::vector<BackupProvider*> providers)
     : providers_(std::move(providers)) {}
@@ -40,11 +67,11 @@ bool BackupCoordinator::shouldBackupAfterLocalSave(BackupTrigger trigger, SaveRe
     }
 }
 
-BackupResult BackupCoordinator::runActiveProviderUpload(const std::string& diaryPath,
-                                                        SaveReason reason,
-                                                        bool requireEnabled) {
+BackupResult BackupCoordinator::runActiveProviderUpload(const DiaryStore& store,
+                                                        const std::string& diaryPath,
+                                                        SaveReason reason) {
     BackupProfile profile = loadBackupProfile();
-    if (requireEnabled && !profile.enabled) {
+    if (!profile.enabled) {
         return {true, "云备份未启用。", false};
     }
 
@@ -57,12 +84,27 @@ BackupResult BackupCoordinator::runActiveProviderUpload(const std::string& diary
         onBackupStarting_(profile.activeProvider, reason);
     }
 
-    BackupResult result = provider->uploadDiaryFile(diaryPath, reason);
-    result.attempted = true;
-    return result;
+    TemporaryBackup temporary;
+    try {
+        const std::string& cloudPassword = store.cloudBackupPassword();
+        const std::string* uploadPath = &diaryPath;
+        if (!cloudPassword.empty()) {
+            if (!temporary.create() || !store.save(temporary.path, cloudPassword)) {
+                return provider->recordFailure("无法生成云端加密副本，未上传。本地密码保持不变。");
+            }
+            uploadPath = &temporary.path;
+        }
+        BackupResult result = provider->uploadDiaryFile(*uploadPath, reason);
+        result.attempted = true;
+        return result;
+    } catch (...) {
+        // Do not expose exception text that might contain serialized diary data.
+        return provider->recordFailure("云端备份失败，请重试。本地密码保持不变。");
+    }
 }
 
-BackupResult BackupCoordinator::afterLocalSave(const std::string& diaryPath, SaveReason reason) {
+BackupResult BackupCoordinator::afterLocalSave(const DiaryStore& store,
+                                               const std::string& diaryPath, SaveReason reason) {
     BackupProfile profile = loadBackupProfile();
     if (!profile.enabled) {
         return {true, "云备份未启用。", false};
@@ -71,11 +113,12 @@ BackupResult BackupCoordinator::afterLocalSave(const std::string& diaryPath, Sav
         return {true, "", false};
     }
 
-    return runActiveProviderUpload(diaryPath, reason, true);
+    return runActiveProviderUpload(store, diaryPath, reason);
 }
 
-BackupResult BackupCoordinator::backupNow(const std::string& diaryPath, SaveReason reason) {
-    return runActiveProviderUpload(diaryPath, reason, true);
+BackupResult BackupCoordinator::backupNow(const DiaryStore& store,
+                                          const std::string& diaryPath, SaveReason reason) {
+    return runActiveProviderUpload(store, diaryPath, reason);
 }
 
 BackupResult BackupCoordinator::testConnection() {

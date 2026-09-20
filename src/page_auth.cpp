@@ -17,16 +17,21 @@ struct AccessPageLayout {
     int fieldW;
 };
 
-InputResult readPasswordFieldAt(int x, int y, int fieldW, bool allowEscape) {
+InputResult readPasswordFieldAt(int x, int y, int fieldW, bool allowEscape, std::wstring& wpass) {
     if (fieldW < 8) fieldW = 8;
 
     DWORD oldMode;
     GetConsoleMode(g_hIn, &oldMode);
     SetConsoleMode(g_hIn, ENABLE_EXTENDED_FLAGS | ENABLE_WINDOW_INPUT);
 
-    std::wstring wpass;
-    COORD startPos = {static_cast<SHORT>(x), static_cast<SHORT>(y)};
-    SetConsoleCursorPosition(g_hOut, startPos);
+    auto paint = [&]() {
+        fillLine(x, y, fieldW, L' ', ATTR_NORMAL);
+        size_t shown = std::min(wpass.size(), static_cast<size_t>(fieldW - 1));
+        writeAtColor(x, y, std::wstring(shown, L'*'), AMBER);
+        COORD cursorPos = {static_cast<SHORT>(x + shown), static_cast<SHORT>(y)};
+        SetConsoleCursorPosition(g_hOut, cursorPos);
+    };
+    paint();
     while (true) {
         INPUT_RECORD ir;
         DWORD read;
@@ -45,20 +50,21 @@ InputResult readPasswordFieldAt(int x, int y, int fieldW, bool allowEscape) {
             return {true, "", false};
         }
         if (ch == 3) {
+            sodium_memzero(wpass.data(), wpass.size() * sizeof(wchar_t));
             SetConsoleMode(g_hIn, oldMode);
             exit(0);
         }
         if (vk == VK_BACK) {
-            if (!wpass.empty()) wpass.pop_back();
+            size_t count = std::min(wpass.size(), static_cast<size_t>(ir.Event.KeyEvent.wRepeatCount));
+            if (count > 0) {
+                sodium_memzero(wpass.data() + wpass.size() - count, count * sizeof(wchar_t));
+                wpass.resize(wpass.size() - count);
+            }
         } else if (ch >= L' ') {
-            wpass.push_back(ch);
+            wpass.append(std::max<WORD>(1, ir.Event.KeyEvent.wRepeatCount), ch);
         }
 
-        fillLine(x, y, fieldW, L' ', ATTR_NORMAL);
-        std::wstring mask(wpass.size(), L'*');
-        writeAtColor(x, y, fitTextToWidth(mask, fieldW), AMBER);
-        COORD cursorPos = {static_cast<SHORT>(x + std::min<int>(static_cast<int>(mask.size()), fieldW)), static_cast<SHORT>(y)};
-        SetConsoleCursorPosition(g_hOut, cursorPos);
+        paint();
     }
 
     SetConsoleMode(g_hIn, oldMode);
@@ -125,10 +131,12 @@ InputResult readAccessPasswordPage(const std::wstring& headline,
                                    const std::wstring& modeLabel,
                                    WORD promptBoxAttr,
                                    bool allowEscape) {
+    std::wstring draft;
     while (true) {
         AccessPageLayout layout = renderAccessPage(headline, promptLabel, statusLines, modeLabel, promptBoxAttr, allowEscape);
-        InputResult result = readPasswordFieldAt(layout.fieldX, layout.fieldY, layout.fieldW, allowEscape);
+        InputResult result = readPasswordFieldAt(layout.fieldX, layout.fieldY, layout.fieldW, allowEscape, draft);
         if (result.resized) continue;
+        sodium_memzero(draft.data(), draft.size() * sizeof(wchar_t));
         return result;
     }
 }
@@ -192,6 +200,18 @@ InputResult readPasswordCancelable(const std::string& prompt) {
         AMBER,
         true
     );
+}
+
+InputResult readCloudBackupPassword(bool confirmation) {
+    return readAccessPasswordPage(
+        L"CLOUD BACKUP // ENCRYPTION KEY",
+        confirmation ? L"再次输入云端备份密钥:" : L"输入云端备份密钥:",
+        {
+            L"密钥随日记加密保存，本地登录密码不变",
+            L"长度自行决定，允许输入超过显示框宽度",
+            L"Enter 提交，Esc 取消",
+        },
+        L"CLOUD BACKUP KEY", AMBER, true);
 }
 
 bool changePasswordInteractive(const std::string& currentPass, backup::SaveCoordinator& saver) {

@@ -25,6 +25,9 @@ public:
 
     SaveResult save(SaveReason reason);
     SaveResult saveWithNewPassword(const std::string& newPassword);
+    SaveResult saveCloudBackupPassword(const std::string& newPassword);
+    bool hasCloudBackupPassword() const;
+    bool verifyPassword(const std::string& password) const;
     BackupResult backupNow(SaveReason reason = SaveReason::ManualBackup);
 
     const std::string& diaryPath() const { return diaryPath_; }

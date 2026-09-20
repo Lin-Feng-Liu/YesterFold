@@ -233,7 +233,8 @@ bool saveGitHubConfigWithMessage(const gh::GitHubBackupConfig& config) {
 }
 
 int renderBackupHomePage(const backup::BackupProfile& profile,
-                         const gh::GitHubBackupConfig& config) {
+                         const gh::GitHubBackupConfig& config,
+                         bool hasCloudPassword) {
     CenteredRect shell = drawTerminalShell(L"CLOUD.BACKUP // LOCAL_DIARY_ENV", true);
     int leftX = shell.x + 6;
     int topY = shell.y + 5;
@@ -251,7 +252,7 @@ int renderBackupHomePage(const backup::BackupProfile& profile,
     drawSingleBox(leftX, menuY, shell.w - 12, menuH);
 
     writeAtColor(leftX + 2, topY - 1, L"[ CLOUD_BACKUP ]", AMBER_DIM);
-    writeAtColor(rightX + 2, topY - 1, L"[ CONFIG_SCOPE ]", AMBER_DIM);
+    writeAtColor(rightX + 2, topY - 1, L"[ RECENT_STATUS_SCOPE ]", AMBER_DIM);
     writeAtColor(leftX + 2, menuY - 1, L"[ OPERATIONS ]", AMBER_DIM);
 
     std::vector<std::wstring> statusLines = {
@@ -266,18 +267,16 @@ int renderBackupHomePage(const backup::BackupProfile& profile,
     };
     writeWrappedPanelLines(leftX + 2, topY + 1, leftW - 4, panelH - 2, statusLines, AMBER);
 
-    std::vector<std::wstring> scopeLines = {
-        L"Common Profile : " + utf8_to_wstring(backup::backupProfilePath()),
-        L"Provider Config/State 分开保存。",
-        L"",
-        L"Current Provider : " + providerLabel(profile.activeProvider),
-        L"Config : " + utf8_to_wstring(gh::githubBackupConfigPath()),
-        L"State  : " + utf8_to_wstring(gh::githubBackupStatePath()),
-        L"",
-        L"OneDrive / 百度网盘 / WebDAV 未接入。",
-        L"Token 不写入 JSON。",
+    gh::GitHubBackupState state = gh::loadGitHubBackupState();
+    std::vector<std::wstring> recentLines = {
+        L"最近成功 : " + (state.lastSuccessAt.empty() ? L"暂无成功备份" : utf8_to_wstring(state.lastSuccessAt)),
+        fitTextToWidth(L"Commit : " + valueOrUnset(state.lastCommitSha), rightW - 4),
+        fitTextToWidth(L"Remote : " + valueOrUnset(state.lastRemoteFileSha), rightW - 4),
     };
-    writeWrappedPanelLines(rightX + 2, topY + 1, rightW - 4, panelH - 2, scopeLines, AMBER);
+    // Give errors their own rows so long hashes cannot push them out of the panel.
+    writeWrappedPanelLines(rightX + 2, topY + 1, rightW - 4, 6, recentLines, AMBER);
+    writeWrappedPanelLines(rightX + 2, topY + 7, rightW - 4, panelH - 8,
+                           {L"最近错误 : " + (state.lastError.empty() ? L"无" : utf8_to_wstring(state.lastError))}, AMBER);
 
     setFooterHintRegion(shell.x + 1, shell.y + shell.h - 2, shell.w - 2);
     fillLine(shell.x + 1, shell.y + shell.h - 3, shell.w - 2, L' ', ATTR_NORMAL);
@@ -288,8 +287,8 @@ int renderBackupHomePage(const backup::BackupProfile& profile,
         {menuLine(L"1. 选择备份方式        GitHub", menuW), true},
         {L"2. 云端配置", true},
         {menuLine(L"3. 备份策略            " + triggerLabel(profile.trigger), menuW), true},
-        {menuLine(L"4. 立即备份            上传当前密文", menuW), true},
-        {menuLine(L"5. 查看最近状态", menuW), true},
+        {menuLine(L"4. 立即备份            " + std::wstring(hasCloudPassword ? L"使用云端密钥" : L"上传当前密文"), menuW), true},
+        {menuLine(L"5. 云端备份密钥        " + std::wstring(hasCloudPassword ? L"已设置" : L"未设置"), menuW), true},
         {L"0. 返回", true},
     };
 
@@ -500,15 +499,74 @@ int renderTriggerPage(const backup::BackupProfile& profile) {
     return menuSelectInRegion(boxX + 2, boxY + 8, boxW - 4, boxH - 10, items, startIdx);
 }
 
-void showRecentStatusPage() {
-    gh::GitHubBackupState state = gh::loadGitHubBackupState();
-    std::vector<std::wstring> lines = {
-        L"Last success      : " + valueOrUnset(state.lastSuccessAt),
-        L"Last commit sha   : " + valueOrUnset(state.lastCommitSha),
-        L"Last remote sha   : " + valueOrUnset(state.lastRemoteFileSha),
-        L"Last error        : " + (state.lastError.empty() ? L"无" : utf8_to_wstring(state.lastError)),
-    };
-    showBackupMessage(L"GITHUB BACKUP STATUS", lines);
+void cloudBackupPasswordPage(backup::SaveCoordinator& saver) {
+    while (true) {
+        bool hasPassword = saver.hasCloudBackupPassword();
+        CenteredRect shell = drawTerminalShell(L"CLOUD.BACKUP // LOCAL_DIARY_ENV", true);
+        int boxX = shell.x + 8;
+        int boxY = shell.y + 6;
+        int boxW = shell.w - 16;
+        int boxH = shell.h - 11;
+        drawSingleBox(boxX, boxY, boxW, boxH);
+        writeAtColor(boxX + 2, boxY - 1, L"[ CLOUD_BACKUP_KEY ]", AMBER_DIM);
+        writeWrappedPanelLines(boxX + 2, boxY + 1, boxW - 4, 6, {
+            L"云端备份密钥 : " + std::wstring(hasPassword ? L"已设置" : L"未设置"),
+            L"密钥随日记加密保存，迁移日记时一同迁移。",
+            L"设置后，完整备份使用云端密钥加密，本地登录密码不变。",
+            L"清除后，后续备份将使用本地密码加密。",
+        }, AMBER);
+        setFooterHintRegion(shell.x + 1, shell.y + shell.h - 2, shell.w - 2);
+        writeFooterHint(L"Enter执行  Esc返回", AMBER);
+        std::vector<MenuItem> items = {
+            {hasPassword ? L"1. 更换云端备份密钥" : L"1. 设置云端备份密钥", true},
+            {L"2. 清除云端备份密钥", hasPassword},
+            {L"0. 返回", true},
+        };
+        int choice = menuSelectInRegion(boxX + 2, boxY + 8, boxW - 4, boxH - 10, items, 0);
+        if (choice == MENU_RESIZE) continue;
+        if (choice == MENU_ESC || choice == 2) break;
+        if (choice != 0 && choice != 1) continue;
+
+        InputResult verification = readPasswordCancelable(choice == 1
+            ? "清除后将使用本地密码备份；输入本地密码确认 (Esc 取消):"
+            : "输入本地密码确认身份 (Esc 取消):");
+        bool verified = saver.verifyPassword(verification.value);
+        gh::clearSensitiveString(verification.value);
+        if (verification.cancelled || verification.resized) continue;
+        if (!verified) {
+            showBackupMessage(L"VERIFY FAILED", {L"本地密码错误，未修改云端密钥。"});
+            continue;
+        }
+
+        InputResult keyInput{};
+        if (choice == 0) {
+            keyInput = readCloudBackupPassword(false);
+            if (keyInput.cancelled || keyInput.resized) continue;
+            if (keyInput.value.empty()) {
+                showBackupMessage(L"CLOUD BACKUP KEY", {L"密钥不能为空；停用请使用“清除云端备份密钥”。"});
+                continue;
+            }
+            InputResult confirmation = readCloudBackupPassword(true);
+            bool matches = keyInput.value == confirmation.value;
+            gh::clearSensitiveString(confirmation.value);
+            if (confirmation.cancelled || confirmation.resized || !matches) {
+                gh::clearSensitiveString(keyInput.value);
+                if (!confirmation.cancelled && !confirmation.resized) {
+                    showBackupMessage(L"MISMATCH", {L"两次密钥不一致，未保存。"});
+                }
+                continue;
+            }
+        }
+        backup::SaveResult result = saver.saveCloudBackupPassword(keyInput.value);
+        gh::clearSensitiveString(keyInput.value);
+        showBackupMessage(L"CLOUD BACKUP KEY", {
+            result.localOk
+                ? (choice == 0 ? L"云端备份密钥已保存，本地登录密码不变。" : L"云端密钥已清除，后续备份使用本地密码。")
+                : L"保存失败，原云端密钥保持不变。",
+            utf8_to_wstring(result.message),
+        });
+    }
+    resetFooterHintRegion();
 }
 
 void chooseBackupProvider() {
@@ -676,7 +734,7 @@ void backupPage(backup::SaveCoordinator& saver, backup::BackupCoordinator& backu
         backup::BackupProfile profile = backup::loadBackupProfile();
         gh::GitHubBackupConfig config = gh::loadGitHubBackupConfig();
 
-        int choice = renderBackupHomePage(profile, config);
+        int choice = renderBackupHomePage(profile, config, saver.hasCloudBackupPassword());
         if (choice == MENU_RESIZE) continue;
         if (choice == MENU_ESC || choice == 5) break;
 
@@ -690,7 +748,7 @@ void backupPage(backup::SaveCoordinator& saver, backup::BackupCoordinator& backu
             backup::BackupResult result = saver.backupNow(backup::SaveReason::ManualBackup);
             showBackupResult(L"BACKUP NOW", result);
         } else if (choice == 4) {
-            showRecentStatusPage();
+            cloudBackupPasswordPage(saver);
         }
     }
 

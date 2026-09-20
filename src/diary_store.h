@@ -6,12 +6,16 @@
 class DiaryStore {
 public:
     DiaryStore() : loaded_(false) {}
+    ~DiaryStore();
 
     bool load(const std::string& filePath, const std::string& password);
     bool save(const std::string& filePath, const std::string& password) const;
     bool isLoaded() const { return loaded_; }
 
     void initEmpty();
+
+    const std::string& cloudBackupPassword() const;
+    void setCloudBackupPassword(const std::string& password);
 
     nlohmann::json& entries() { return data_["entries"]; }
     const nlohmann::json& entries() const { return data_["entries"]; }
