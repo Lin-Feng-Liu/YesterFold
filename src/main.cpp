@@ -81,7 +81,6 @@ static void mainLoop(DiaryStore& store, std::string& password) {
                     showFullScreenMessage(L"SAVE COMPLETE", {utf8_to_wstring(result.message)});
                     pauseScreen();
                 }
-                wprintln(L"\n[日记已保存，再见!]  (^_^)");
                 return;
             }
         }
