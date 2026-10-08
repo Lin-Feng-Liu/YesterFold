@@ -122,17 +122,16 @@ def event_tests(library):
         ("Ctrl+Enter", a + enter(CTRL) + b, first + "\n" + second),
         ("consecutive Ctrl+Enter presses", a + enter(CTRL) + enter(CTRL) + b, first + "\n\n" + second),
         ("CRLF with terminal modifier events", a + enter() + terminal_lf + b, first + "\n" + second),
-        ("text resumes after save prompt", a + save() + b, first + second),
-        ("newline resumes after save prompt", a + save() + enter() + b, first + "\n" + second),
+        ("Ctrl+S submits immediately", a + save() + b, first),
+        ("right Ctrl+S submits immediately", a + save(0x0004) + b, first),
         ("paste resumes after exit prompt", a + esc + enter() + b, first + "\n" + second),
-        ("Escape cancels save prompt", a + save() + esc + b, first + second),
         ("Escape cancels exit prompt", a + esc + esc + b, first + second),
-        ("held save does not confirm", a + held_save + b + save()[1:], first + second),
+        ("held Ctrl+S submits immediately", a + held_save + b + save()[1:], first),
         ("plain s is text", a + key(S, "s") + b, first + "s" + second),
         ("Ctrl+Alt+S does not save", a + save(CTRL | ALT) + b, first + second),
-        ("edit after save prompt", a + save() + key(0x08, "\b"), first[:-1]),
+        ("edit after exit prompt", a + esc + key(0x08, "\b"), first[:-1]),
         ("insert at cursor", text_events("甲乙") + key(0x25) + text_events("一\r\n二"), "甲一\n二乙"),
-        ("raw Ctrl+S", a + key(0, "\x13") + key(0, "\x13"), first),
+        ("raw Ctrl+S submits immediately", a + key(0, "\x13") + b, first),
         ("save exit confirmation", a + esc + save(), first),
     ]
     failures = 0
@@ -143,9 +142,9 @@ def event_tests(library):
         if not lib.configureEditorTestConsole(*size):
             raise RuntimeError("Could not configure the private test console")
         api.FlushConsoleInputBuffer(handle)
-        # Legacy Enter fallback lets the old implementation return a failing result.
-        # The marker proves Ctrl+S handled saving before reaching this fallback.
-        queued = events + save() + save() + key(MARKER) + enter() + enter()
+        # One Ctrl+S must return before the marker is consumed. The second
+        # shortcut lets the old two-step implementation return a failing result.
+        queued = events + save() + key(MARKER) + save()
         records = (InputRecord * len(queued))(*queued)
         written = wintypes.DWORD()
         if not api.WriteConsoleInputW(handle, records, len(records), ctypes.byref(written)):
@@ -311,11 +310,8 @@ def stream_case(library, name, pasted, expected, resize=False):
         if resize and api.ResizePseudoConsole(console, Coord(100, 34)) != 0:
             raise RuntimeError("Could not resize the pseudoconsole")
         send("\x13")
-        if api.WaitForSingleObject(process.hProcess, 150) != 0x102:
-            raise AssertionError("One Ctrl+S bypassed save confirmation")
-        send("\x13")
         if api.WaitForSingleObject(process.hProcess, 10000) != 0:
-            raise TimeoutError("The editor did not accept the second Ctrl+S")
+            raise TimeoutError("One Ctrl+S did not save and finish editing")
         exit_code = wintypes.DWORD()
         require(api.GetExitCodeProcess(process.hProcess, ctypes.byref(exit_code)))
         assert exit_code.value == 0, exit_code.value

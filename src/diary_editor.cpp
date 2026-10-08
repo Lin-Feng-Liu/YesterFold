@@ -29,7 +29,6 @@ struct LineInfo {
 
 enum class ConfirmMode {
     None,
-    Save,
     Exit
 };
 
@@ -383,9 +382,7 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
     auto showConfirmBar = [&](ConfirmMode mode) {
         if (mode != ConfirmMode::None) {
             fillLine(1, shell.statusY, screenW - 2, L' ', ATTR_NORMAL);
-            const std::wstring prompt = mode == ConfirmMode::Exit
-                ? L"退出编辑?  Ctrl+S=确认保存    Esc=继续编辑"
-                : L"保存编辑?  Ctrl+S=确认保存    Esc=继续编辑";
+            const std::wstring prompt = L"退出编辑?  Ctrl+S=保存并退出    Esc=继续编辑";
             writeAtColor(3, shell.statusY, prompt, 0x70);
         } else {
             setStatusLine(L">> INPUT READY", AMBER);
@@ -398,7 +395,6 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
     renderEditor();
 
     ConfirmMode confirmMode = ConfirmMode::None;
-    bool saveKeyDown = false;
     bool previousWasCR = false;
     bool vtCollecting = false;
     std::wstring vtNum;
@@ -433,15 +429,11 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
         DWORD read;
         if (!ReadConsoleInputW(hIn, &ir, 1, &read) || read == 0) continue;
 
-        if (ir.EventType != KEY_EVENT) continue;
+        if (ir.EventType != KEY_EVENT || !ir.Event.KeyEvent.bKeyDown) continue;
 
         WORD vk = ir.Event.KeyEvent.wVirtualKeyCode;
         DWORD ctrl = ir.Event.KeyEvent.dwControlKeyState;
         WCHAR ch = ir.Event.KeyEvent.uChar.UnicodeChar;
-        if (!ir.Event.KeyEvent.bKeyDown) {
-            if (vk == L'S' || ch == 0x13) saveKeyDown = false;
-            continue;
-        }
         if (ch == 0 && (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU ||
                         vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_LCONTROL ||
                         vk == VK_RCONTROL || vk == VK_LMENU || vk == VK_RMENU)) {
@@ -454,18 +446,8 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
             (((ctrl & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) && vk == L'S') ||
              (vk == 0 && ch == 0x13));
         if (saveShortcut) {
-            previousWasCR = false;
-            // A held key may generate repeated key-down events. Confirmation
-            // requires releasing S and pressing it again, not auto-repeat.
-            if (saveKeyDown) continue;
-            saveKeyDown = true;
-            if (confirmMode != ConfirmMode::None) {
-                SetConsoleMode(hIn, oldInMode);
-                return {true, buf};
-            }
-            confirmMode = ConfirmMode::Save;
-            showConfirmBar(confirmMode);
-            continue;
+            SetConsoleMode(hIn, oldInMode);
+            return {true, buf};
         }
 
         if (vtCollecting) {
