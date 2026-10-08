@@ -95,7 +95,7 @@ EditorShellLayout renderEditorShell(const EditorScreenConfig& cfg) {
     writeAtColor(panelX + 2, contentTop - 1, L"[ TODAY_LOG ]", AMBER_DIM);
     writeAtColor(panelX + 2, editBoxY - 1, L"[ INPUT ]", AMBER_DIM);
 
-    writeAtColor(3, boxH - 3, L"TODAY_LOG显示完整日志流  |  PgUp/PgDn翻页  Alt+Up/Down细滚动  Ctrl+Enter / Shift+Enter=换行", AMBER_DIM);
+    writeAtColor(3, boxH - 3, L"Enter换行  Ctrl+S保存  Esc退出  |  PgUp/PgDn翻页  Alt+Up/Down滚动", AMBER_DIM);
     writeAtColor(3, boxH - 2, L">> INPUT READY", AMBER);
 
     EditorShellLayout layout;
@@ -384,8 +384,8 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
         if (mode != ConfirmMode::None) {
             fillLine(1, shell.statusY, screenW - 2, L' ', ATTR_NORMAL);
             const std::wstring prompt = mode == ConfirmMode::Exit
-                ? L"退出编辑?  Enter=确认保存    Esc=继续编辑"
-                : L"保存编辑?  Enter=确认保存    Esc=继续编辑";
+                ? L"退出编辑?  Ctrl+S=确认保存    Esc=继续编辑"
+                : L"保存编辑?  Ctrl+S=确认保存    Esc=继续编辑";
             writeAtColor(3, shell.statusY, prompt, 0x70);
         } else {
             setStatusLine(L">> INPUT READY", AMBER);
@@ -398,10 +398,27 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
     renderEditor();
 
     ConfirmMode confirmMode = ConfirmMode::None;
+    bool saveKeyDown = false;
+    bool previousWasCR = false;
     bool vtCollecting = false;
     std::wstring vtNum;
     int vtKey = 0;
     bool vtReadingMod = false;
+
+    auto resumeEditing = [&]() {
+        if (confirmMode != ConfirmMode::None) {
+            confirmMode = ConfirmMode::None;
+            showConfirmBar(confirmMode);
+        }
+    };
+
+    auto insertCharacters = [&](wchar_t value, size_t count) {
+        if (count == 0) return;
+        resumeEditing();
+        buf.insert(cursor, count, value);
+        cursor += count;
+        redrawPanels();
+    };
 
     while (true) {
         if (!waitForConsoleInputOrResize(hIn, screenW, screenH)) {
@@ -416,13 +433,43 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
         DWORD read;
         if (!ReadConsoleInputW(hIn, &ir, 1, &read) || read == 0) continue;
 
-        if (ir.EventType != KEY_EVENT || !ir.Event.KeyEvent.bKeyDown) continue;
+        if (ir.EventType != KEY_EVENT) continue;
 
         WORD vk = ir.Event.KeyEvent.wVirtualKeyCode;
         DWORD ctrl = ir.Event.KeyEvent.dwControlKeyState;
         WCHAR ch = ir.Event.KeyEvent.uChar.UnicodeChar;
+        if (!ir.Event.KeyEvent.bKeyDown) {
+            if (vk == L'S' || ch == 0x13) saveKeyDown = false;
+            continue;
+        }
+        if (ch == 0 && (vk == VK_SHIFT || vk == VK_CONTROL || vk == VK_MENU ||
+                        vk == VK_LSHIFT || vk == VK_RSHIFT || vk == VK_LCONTROL ||
+                        vk == VK_RCONTROL || vk == VK_LMENU || vk == VK_RMENU)) {
+            // ConPTY wraps LF/Ctrl+S in synthetic modifier events. They are
+            // not edits and must not break a CRLF pair or dismiss a prompt.
+            continue;
+        }
+
+        bool saveShortcut = !(ctrl & (LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED)) &&
+            (((ctrl & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) && vk == L'S') ||
+             (vk == 0 && ch == 0x13));
+        if (saveShortcut) {
+            previousWasCR = false;
+            // A held key may generate repeated key-down events. Confirmation
+            // requires releasing S and pressing it again, not auto-repeat.
+            if (saveKeyDown) continue;
+            saveKeyDown = true;
+            if (confirmMode != ConfirmMode::None) {
+                SetConsoleMode(hIn, oldInMode);
+                return {true, buf};
+            }
+            confirmMode = ConfirmMode::Save;
+            showConfirmBar(confirmMode);
+            continue;
+        }
 
         if (vtCollecting) {
+            previousWasCR = false;
             if (ch >= L'0' && ch <= L'9') {
                 vtNum += ch;
             } else if (ch == L'[' && vtNum.empty()) {
@@ -434,9 +481,7 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
                 int mod = vtNum.empty() ? 1 : _wtoi(vtNum.c_str());
                 vtCollecting = false;
                 if (vtKey == 13 && (mod & 2)) {
-                    buf.insert(buf.begin() + cursor, L'\n');
-                    cursor++;
-                    redrawPanels();
+                    insertCharacters(L'\n', 1);
                 }
             } else {
                 vtCollecting = false;
@@ -445,6 +490,7 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
         }
 
         if (ch == 0x1B) {
+            previousWasCR = false;
             DWORD avail = 0;
             GetNumberOfConsoleInputEvents(hIn, &avail);
             if (avail > 0) {
@@ -477,41 +523,23 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
             return {false, L""};
         }
 
-        if (confirmMode != ConfirmMode::None) {
-            if (vk == VK_RETURN) {
-                showConfirmBar(ConfirmMode::None);
-                SetConsoleMode(hIn, oldInMode);
-                return {true, buf};
-            }
-            if (vk == VK_ESCAPE) {
-                confirmMode = ConfirmMode::None;
-                showConfirmBar(confirmMode);
-                redrawPanels();
-            }
+        if (vk == VK_RETURN || ch == L'\r' || ch == L'\n') {
+            size_t count = std::max<WORD>(1, ir.Event.KeyEvent.wRepeatCount);
+            // Normalize CRLF to one logical newline. Consecutive CR or LF
+            // events still create empty lines, including at the end of a paste.
+            if (ch == L'\n' && previousWasCR) --count;
+            previousWasCR = ch == L'\r';
+            insertCharacters(L'\n', count);
             continue;
         }
-
-        if (vk == VK_RETURN && (ctrl & SHIFT_PRESSED)) {
-            buf.insert(buf.begin() + cursor, L'\n');
-            cursor++;
-            redrawPanels();
-            continue;
-        }
-
-        if (vk == VK_RETURN && (ctrl & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED))) {
-            buf.insert(buf.begin() + cursor, L'\n');
-            cursor++;
-            redrawPanels();
-            continue;
-        }
-
-        if (vk == VK_RETURN) {
-            confirmMode = ConfirmMode::Save;
-            showConfirmBar(confirmMode);
-            continue;
-        }
+        previousWasCR = false;
 
         if (vk == VK_ESCAPE) {
+            if (confirmMode != ConfirmMode::None) {
+                resumeEditing();
+                redrawPanels();
+                continue;
+            }
             if (cfg.confirmExitWhenBufferNotEmpty && !buf.empty()) {
                 confirmMode = ConfirmMode::Exit;
                 showConfirmBar(confirmMode);
@@ -519,6 +547,11 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
             }
             SetConsoleMode(hIn, oldInMode);
             return {false, L""};
+        }
+
+        if (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN ||
+            vk == VK_HOME || vk == VK_END || vk == VK_BACK || vk == VK_DELETE) {
+            resumeEditing();
         }
 
         if (vk == VK_PRIOR) {
@@ -623,9 +656,7 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
         }
 
         if (ch >= L' ' || (ch >= 0x4E00 && ch <= 0x9FFF) || (ch >= 0x3000 && ch <= 0x303F) || (ch >= 0xFF00 && ch <= 0xFFEF)) {
-            buf.insert(buf.begin() + cursor, ch);
-            cursor++;
-            redrawPanels();
+            insertCharacters(ch, std::max<WORD>(1, ir.Event.KeyEvent.wRepeatCount));
             continue;
         }
     }
