@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,10 @@ struct EditorScreenConfig {
     std::wstring livePreviewTime = L"";
     int minEditInnerH = 8;
     bool confirmExitWhenBufferNotEmpty = false;
+    bool confirmDiscardChanges = false;
+    std::function<std::vector<std::wstring>(const std::function<void()>&)> onEditRequested;
+    // A rejected save keeps the current buffer and cursor available for retry.
+    std::function<bool(const std::wstring&)> trySave;
 };
 
 struct EditorResult {

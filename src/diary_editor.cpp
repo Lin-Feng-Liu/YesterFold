@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cwchar>
+#include <optional>
 #include <windows.h>
 
 namespace {
@@ -94,7 +95,12 @@ EditorShellLayout renderEditorShell(const EditorScreenConfig& cfg) {
     writeAtColor(panelX + 2, contentTop - 1, L"[ TODAY_LOG ]", AMBER_DIM);
     writeAtColor(panelX + 2, editBoxY - 1, L"[ INPUT ]", AMBER_DIM);
 
-    writeAtColor(3, boxH - 3, L"Enter换行  Ctrl+S保存  Esc退出  |  PgUp/PgDn翻页  Alt+Up/Down滚动", AMBER_DIM);
+    std::wstring hint = L"Enter换行  Ctrl+S保存";
+    if (cfg.onEditRequested) hint += L"  F2 编辑";
+    hint += cfg.confirmDiscardChanges ? L"  Esc返回" : L"  Esc退出";
+    std::wstring fullHint = hint + L"  |  PgUp/PgDn翻页  Alt+Up/Down滚动";
+    if (fitTextToWidth(fullHint, boxW - 6) == fullHint) hint = fullHint;
+    writeAtColor(3, boxH - 3, fitTextToWidth(hint, boxW - 6), AMBER_DIM);
     writeAtColor(3, boxH - 2, L">> INPUT READY", AMBER);
 
     EditorShellLayout layout;
@@ -210,7 +216,8 @@ size_t rowColToIndex(const std::wstring& buf, const std::vector<LineInfo>& lines
 } // namespace
 
 EditorResult openDiaryEditor(const std::wstring& initialContent,
-                             const EditorScreenConfig& cfg) {
+                             const EditorScreenConfig& config) {
+    EditorScreenConfig cfg = config;
     HANDLE hOut = g_hOut;
     HANDLE hIn  = g_hIn;
 
@@ -397,6 +404,7 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
     ConfirmMode confirmMode = ConfirmMode::None;
     bool previousWasCR = false;
     bool vtCollecting = false;
+    bool vtSs3 = false;
     std::wstring vtNum;
     int vtKey = 0;
     bool vtReadingMod = false;
@@ -414,6 +422,78 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
         buf.insert(cursor, count, value);
         cursor += count;
         redrawPanels();
+    };
+
+    auto restoreEditor = [&]() {
+        rebuildLayout();
+        redrawPanels();
+        showConfirmBar(confirmMode);
+        renderEditor();
+    };
+
+    auto submit = [&]() {
+        if (cfg.trySave && !cfg.trySave(buf)) {
+            restoreEditor();
+            return false;
+        }
+        SetConsoleMode(hIn, oldInMode);
+        return true;
+    };
+
+    auto editHistory = [&]() {
+        if (!cfg.onEditRequested) return;
+        resumeEditing();
+        previousWasCR = false;
+        cfg.historyLines = cfg.onEditRequested(restoreEditor);
+        restoreEditor();
+        if (cfg.historyLines.empty()) {
+            setStatusLine(L"今天还没有已保存的记录。", AMBER_DIM);
+            renderEditor();
+        }
+    };
+
+    auto handleEscape = [&]() -> std::optional<EditorResult> {
+        if (cfg.confirmDiscardChanges) {
+            if (buf == initialContent) {
+                SetConsoleMode(hIn, oldInMode);
+                return EditorResult{false, L""};
+            }
+            int choice;
+            do {
+                ConsoleViewport view = getConsoleViewport();
+                int w = std::min(64, view.w - 4);
+                int h = 9;
+                int x = view.x + (view.w - w) / 2;
+                int y = view.y + (view.h - h) / 2;
+                fillRegion(x, y, w, h, L' ', ATTR_NORMAL);
+                drawSingleBox(x, y, w, h);
+                writeAtColor(x + 2, y + 1, L"正文已修改，是否保存？", AMBER);
+                choice = menuSelectInRegion(x + 2, y + 3, w - 4, 3, {
+                    {L"保存修改", true}, {L"放弃修改", true}, {L"继续编辑", true},
+                }, 2);
+                if (choice == MENU_RESIZE) restoreEditor();
+            } while (choice == MENU_RESIZE);
+            if (choice == 0) {
+                if (submit()) return EditorResult{true, buf};
+            } else if (choice == 1) {
+                SetConsoleMode(hIn, oldInMode);
+                return EditorResult{false, L""};
+            } else {
+                restoreEditor();
+            }
+            return std::nullopt;
+        }
+        if (confirmMode != ConfirmMode::None) {
+            resumeEditing();
+            redrawPanels();
+        } else if (cfg.confirmExitWhenBufferNotEmpty && !buf.empty()) {
+            confirmMode = ConfirmMode::Exit;
+            showConfirmBar(confirmMode);
+        } else {
+            SetConsoleMode(hIn, oldInMode);
+            return EditorResult{false, L""};
+        }
+        return std::nullopt;
     };
 
     while (true) {
@@ -446,13 +526,25 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
             (((ctrl & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED)) && vk == L'S') ||
              (vk == 0 && ch == 0x13));
         if (saveShortcut) {
-            SetConsoleMode(hIn, oldInMode);
-            return {true, buf};
+            if (submit()) return {true, buf};
+            continue;
+        }
+
+        if (vk == VK_F2 && !(ctrl & (LEFT_CTRL_PRESSED | RIGHT_CTRL_PRESSED |
+                                     LEFT_ALT_PRESSED | RIGHT_ALT_PRESSED | SHIFT_PRESSED))) {
+            editHistory();
+            continue;
         }
 
         if (vtCollecting) {
             previousWasCR = false;
-            if (ch >= L'0' && ch <= L'9') {
+            if (vtSs3) {
+                vtCollecting = false;
+                if (ch == L'Q') editHistory();
+            } else if (ch == L'~') {
+                vtCollecting = false;
+                if (!vtReadingMod && vtNum == L"12") editHistory();
+            } else if (ch >= L'0' && ch <= L'9') {
                 vtNum += ch;
             } else if (ch == L'[' && vtNum.empty()) {
             } else if (ch == L';' && !vtNum.empty()) {
@@ -474,35 +566,41 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
         if (ch == 0x1B) {
             previousWasCR = false;
             DWORD avail = 0;
-            GetNumberOfConsoleInputEvents(hIn, &avail);
-            if (avail > 0) {
+            while (GetNumberOfConsoleInputEvents(hIn, &avail) && avail > 0) {
                 INPUT_RECORD peek;
                 DWORD peekRead;
                 if (PeekConsoleInputW(hIn, &peek, 1, &peekRead) && peekRead > 0) {
+                    if (peek.EventType == KEY_EVENT && !peek.Event.KeyEvent.bKeyDown) {
+                        ReadConsoleInputW(hIn, &peek, 1, &peekRead);
+                        continue;
+                    }
+                    bool ss3F2 = false;
+                    if (cfg.onEditRequested && peek.EventType == KEY_EVENT &&
+                        peek.Event.KeyEvent.uChar.UnicodeChar == L'O') {
+                        INPUT_RECORD sequence[8];
+                        DWORD count = 0;
+                        PeekConsoleInputW(hIn, sequence, 8, &count);
+                        for (DWORD i = 1; i < count; ++i) {
+                            if (sequence[i].EventType != KEY_EVENT || !sequence[i].Event.KeyEvent.bKeyDown) continue;
+                            ss3F2 = sequence[i].Event.KeyEvent.uChar.UnicodeChar == L'Q';
+                            break;
+                        }
+                    }
                     if (peek.EventType == KEY_EVENT && peek.Event.KeyEvent.bKeyDown &&
-                        peek.Event.KeyEvent.uChar.UnicodeChar == L'[') {
+                        (peek.Event.KeyEvent.uChar.UnicodeChar == L'[' || ss3F2)) {
                         ReadConsoleInputW(hIn, &peek, 1, &peekRead);
                         vtCollecting = true;
+                        vtSs3 = peek.Event.KeyEvent.uChar.UnicodeChar == L'O';
                         vtNum.clear();
                         vtKey = 0;
                         vtReadingMod = false;
-                        continue;
                     }
                 }
+                break;
             }
-            if (confirmMode != ConfirmMode::None) {
-                confirmMode = ConfirmMode::None;
-                showConfirmBar(confirmMode);
-                redrawPanels();
-                continue;
-            }
-            if (cfg.confirmExitWhenBufferNotEmpty && !buf.empty()) {
-                confirmMode = ConfirmMode::Exit;
-                showConfirmBar(confirmMode);
-                continue;
-            }
-            SetConsoleMode(hIn, oldInMode);
-            return {false, L""};
+            if (vtCollecting) continue;
+            if (auto result = handleEscape()) return *result;
+            continue;
         }
 
         if (vk == VK_RETURN || ch == L'\r' || ch == L'\n') {
@@ -517,18 +615,8 @@ EditorResult openDiaryEditor(const std::wstring& initialContent,
         previousWasCR = false;
 
         if (vk == VK_ESCAPE) {
-            if (confirmMode != ConfirmMode::None) {
-                resumeEditing();
-                redrawPanels();
-                continue;
-            }
-            if (cfg.confirmExitWhenBufferNotEmpty && !buf.empty()) {
-                confirmMode = ConfirmMode::Exit;
-                showConfirmBar(confirmMode);
-                continue;
-            }
-            SetConsoleMode(hIn, oldInMode);
-            return {false, L""};
+            if (auto result = handleEscape()) return *result;
+            continue;
         }
 
         if (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN ||

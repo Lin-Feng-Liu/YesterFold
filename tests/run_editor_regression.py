@@ -79,6 +79,11 @@ def load_library(path):
     lib.runEditorRegressionCase.argtypes = [ctypes.c_wchar_p, ctypes.c_bool,
                                            ctypes.c_bool, ctypes.POINTER(ctypes.c_int)]
     lib.runEditorRegressionCase.restype = ctypes.c_wchar_p
+    lib.runEditorFeatureCase.argtypes = [ctypes.c_wchar_p, ctypes.c_bool,
+                                        ctypes.c_bool, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    lib.runEditorFeatureCase.restype = ctypes.c_wchar_p
+    lib.editorHistoryRequestCount.restype = ctypes.c_int
+    lib.editorSaveAttemptCount.restype = ctypes.c_int
     return lib
 
 
@@ -135,10 +140,13 @@ def event_tests(library):
         ("save exit confirmation", a + esc + save(), first),
     ]
     failures = 0
+    checks = 0
 
     def check(name, events, expected, initial="", confirm_exit=True, live_history=True,
-              expected_confirmed=1, size=(120, 40)):
-        nonlocal failures
+              expected_confirmed=1, size=(120, 40), features=0, expected_edits=None,
+              expected_saves=None):
+        nonlocal failures, checks
+        checks += 1
         if not lib.configureEditorTestConsole(*size):
             raise RuntimeError("Could not configure the private test console")
         api.FlushConsoleInputBuffer(handle)
@@ -151,7 +159,7 @@ def event_tests(library):
             raise ctypes.WinError(ctypes.get_last_error())
         assert written.value == len(records), ("Input records written", written.value, len(records))
         confirmed = ctypes.c_int()
-        actual = lib.runEditorRegressionCase(initial, confirm_exit, live_history, ctypes.byref(confirmed))
+        actual = lib.runEditorFeatureCase(initial, confirm_exit, live_history, features, ctypes.byref(confirmed))
         count = wintypes.DWORD()
         api.GetNumberOfConsoleInputEvents(handle, ctypes.byref(count))
         pending = (InputRecord * count.value)()
@@ -161,6 +169,10 @@ def event_tests(library):
         marker_left = any(record.EventType == 1 and record.Event.KeyEvent.wVirtualKeyCode == MARKER
                           for record in pending[:read.value])
         ok = confirmed.value == expected_confirmed and actual == expected and marker_left
+        if expected_edits is not None:
+            ok = ok and lib.editorHistoryRequestCount() == expected_edits
+        if expected_saves is not None:
+            ok = ok and lib.editorSaveAttemptCount() == expected_saves
         result = {"test": name, "ok": ok}
         if not ok:
             result.update(actual=actual, expected=expected, confirmed=confirmed.value,
@@ -179,9 +191,26 @@ def event_tests(library):
         check("cancel date edit", a + esc, "", confirm_exit=False, expected_confirmed=0)
         check("compact viewport", a + enter() + b, first + "\n" + second, size=(88, 28))
         check("larger viewport", a + enter() + b, first + "\n" + second, size=(140, 45))
+        f2 = key(0x71)
+        check("F2 preserves draft and cursor", text_events("甲乙") + key(0x25) + f2 + text_events("一"),
+              "甲一乙", features=1, expected_edits=1, size=(88, 28))
+        check("F2 suspends parent during nested edit", text_events("甲乙") + key(0x25) + f2 +
+              text_events("child") + save() + text_events("一"), "甲一乙", features=9, expected_edits=1)
+        check("raw SS3 F2", a + text_events("\x1bOQ") + b, first + second, features=1, expected_edits=1)
+        check("raw CSI F2", a + text_events("\x1b[12~") + b, first + second, features=1, expected_edits=1)
+        check("F2 disabled for existing callers", a + f2 + b, first + second, expected_edits=0)
+        check("save rejection preserves text and cursor", text_events("甲乙") + key(0x25) + save() +
+              text_events("一"), "甲一乙", features=2, expected_saves=2)
+        check("unchanged edit exits without prompt", esc, "", initial=first, features=4, expected_confirmed=0)
+        check("dirty edit discards explicitly", a + esc + key(0x26) + enter(), "",
+              features=4, expected_confirmed=0)
+        check("dirty edit continues by default", a + esc + enter() + b, first + second, features=4)
+        check("dirty edit Esc continues", a + esc + esc + b, first + second, features=4)
+        check("dirty edit saves from prompt", a + esc + key(0x26) + key(0x26) + enter(), first, features=4)
+        check("typing O after exit prompt remains text", a + esc + text_events("Oops"), first + "Oops", features=1)
     finally:
         api.CloseHandle(handle)
-    print(f"Editor event tests: {len(cases) + 6} cases, {failures} failures.", flush=True)
+    print(f"Editor event tests: {checks} cases, {failures} failures.", flush=True)
     return 1 if failures else 0
 
 
@@ -209,19 +238,20 @@ class ProcessInfo(ctypes.Structure):
                 ("dwProcessId", wintypes.DWORD), ("dwThreadId", wintypes.DWORD)]
 
 
-def stream_worker(library):
+def stream_worker(library, features=0):
     lib = load_library(library)
     if not lib.configureEditorTestConsole(0, 0):
         raise RuntimeError("Could not attach the isolated pseudoconsole")
     confirmed = ctypes.c_int()
-    content = lib.runEditorRegressionCase("", True, True, ctypes.byref(confirmed))
+    content = lib.runEditorFeatureCase("", True, True, features, ctypes.byref(confirmed))
     digest = hashlib.sha256(content.encode("utf-8")).hexdigest()
     with open("CONOUT$", "w", encoding="utf-8", buffering=1) as report:
-        print(f"\r\nEDITOR_RESULT {confirmed.value} {digest}", file=report, flush=True)
+        print(f"\r\nEDITOR_RESULT {confirmed.value} {digest} {lib.editorHistoryRequestCount()}",
+              file=report, flush=True)
     return 0
 
 
-def stream_case(library, name, pasted, expected, resize=False):
+def stream_case(library, name, pasted, expected, resize=False, features=0, expected_edits=0):
     """Pass UTF-8 and control characters through Windows ConPTY, without a clipboard.
 
     This covers terminal-to-console translation in addition to direct key events.
@@ -297,7 +327,7 @@ def stream_case(library, name, pasted, expected, resize=False):
         startup.StartupInfo.wShowWindow = subprocess.SW_HIDE
         startup.lpAttributeList = ctypes.cast(attributes, ctypes.c_void_p)
         command = ctypes.create_unicode_buffer(subprocess.list2cmdline([
-            sys.executable, "-B", str(Path(__file__).resolve()), "--stream", str(library)]))
+            sys.executable, "-B", str(Path(__file__).resolve()), "--stream", str(library), str(features)]))
         reader = threading.Thread(target=pump_output, daemon=True)
         reader.start()
         require(api.CreateProcessW(None, command, None, None, False, 0x00080000,
@@ -331,9 +361,10 @@ def stream_case(library, name, pasted, expected, resize=False):
                 api.CloseHandle(handle)
         if attributes is not None:
             api.DeleteProcThreadAttributeList(attributes)
-    match = re.search(rb"EDITOR_RESULT ([01]) ([0-9a-f]{64})", output)
+    match = re.search(rb"EDITOR_RESULT ([01]) ([0-9a-f]{64}) (\d+)", output)
     expected_digest = hashlib.sha256(expected.encode("utf-8")).hexdigest().encode("ascii")
-    if not match or match.group(1) != b"1" or match.group(2) != expected_digest:
+    if (not match or match.group(1) != b"1" or match.group(2) != expected_digest
+            or int(match.group(3)) != expected_edits):
         raise AssertionError((name, "Terminal stream result mismatch", bytes(output[-1500:])))
     print(json.dumps({"test": name, "ok": True}), flush=True)
 
@@ -372,6 +403,10 @@ def run():
                     first + "\n\n" + second + "\n")
         stream_case(library, "ConPTY resize during edit", first + "\r" + second,
                     first + "\n" + second, resize=True)
+        stream_case(library, "ConPTY SS3 F2", first + "\x1bOQ" + second,
+                    first + second, features=1, expected_edits=1)
+        stream_case(library, "ConPTY F2 and resize", first + "\x1bOQ" + second,
+                    first + second, features=1, expected_edits=1, resize=True)
         print("All editor regression tests passed.")
         return 0
 
@@ -379,6 +414,6 @@ def run():
 if __name__ == "__main__":
     if len(sys.argv) == 3 and sys.argv[1] == "--events":
         sys.exit(event_tests(Path(sys.argv[2])))
-    if len(sys.argv) == 3 and sys.argv[1] == "--stream":
-        sys.exit(stream_worker(Path(sys.argv[2])))
+    if len(sys.argv) == 4 and sys.argv[1] == "--stream":
+        sys.exit(stream_worker(Path(sys.argv[2]), int(sys.argv[3])))
     sys.exit(run())
