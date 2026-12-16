@@ -6,7 +6,34 @@
 #include <cstddef>
 #include <windows.h>
 
+const std::string& DiaryStore::inboxSecret() const {
+    static const std::string empty;
+    auto it = data_.find("agent_secret");
+    return it == data_.end() ? empty : it->get_ref<const std::string&>();
+}
+
+void DiaryStore::setInboxSecret(const std::string& secret) {
+    auto it = data_.find("agent_secret");
+    if (it != data_.end() && it->is_string()) {
+        auto& previous = it->get_ref<std::string&>();
+        sodium_memzero(previous.data(), previous.size());
+    }
+    if (secret.empty()) data_.erase("agent_secret");
+    else data_["agent_secret"] = secret;
+}
+
+// Retain receipts after edits or removal so a replay cannot resurrect a withdrawal.
+bool DiaryStore::received(const std::string& id) const {
+    return data_.contains("agent_receipts") && data_["agent_receipts"].contains(id);
+}
+
+void DiaryStore::setReceived(const std::string& id, bool value) {
+    if (value) data_["agent_receipts"][id] = true;
+    else if (data_.contains("agent_receipts")) data_["agent_receipts"].erase(id);
+}
+
 DiaryStore::~DiaryStore() {
+    if (data_.is_object()) setInboxSecret("");
     auto it = data_.find("cloud_backup_password");
     if (it != data_.end() && it->is_string()) {
         auto& password = it->get_ref<std::string&>();
@@ -53,6 +80,10 @@ bool DiaryStore::load(const std::string& filePath, const std::string& password) 
         if (data_.contains("cloud_backup_password") &&
             (!data_["cloud_backup_password"].is_string() ||
              cloudBackupPassword().find('\0') != std::string::npos)) return false;
+        if (data_.contains("agent_secret") &&
+            (!data_["agent_secret"].is_string() || inboxSecret().size() != 2 * crypto_box_SECRETKEYBYTES ||
+             inboxSecret().find_first_not_of("0123456789abcdef") != std::string::npos)) return false;
+        if (data_.contains("agent_receipts") && !data_["agent_receipts"].is_object()) return false;
         loaded_ = true;
         return true;
     } catch (const nlohmann::json::exception&) {

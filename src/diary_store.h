@@ -14,6 +14,11 @@ public:
 
     void initEmpty();
 
+    const std::string& inboxSecret() const;
+    void setInboxSecret(const std::string& secret);
+    bool received(const std::string& id) const;
+    void setReceived(const std::string& id, bool value);
+
     const std::string& cloudBackupPassword() const;
     void setCloudBackupPassword(const std::string& password);
 

@@ -3,6 +3,9 @@
 #include <vector>
 #include <windows.h>
 #include <sodium.h>
+#include <shellapi.h>
+#include "agent_inbox.h"
+#include "page_agent.h"
 #include "crypto.h"
 #include "diary_store.h"
 #include "ui_render.h"
@@ -41,8 +44,20 @@ static void mainLoop(DiaryStore& store, std::string& password) {
     });
     backup::SaveCoordinator saver(store, password, DIARY_PATH, backupCoordinator);
 
+    bool first = true;
+    std::wstring notice;
+    auto checkInbox = [&]() {
+        auto result = agent::collect(store, saver, first);
+        first = false;
+        auto previous = notice;
+        if (!result.error.empty()) notice = utf8_to_wstring(result.error);
+        else if (result.rejected) notice = L"异常投递已隔离";
+        else if (result.merged) notice.clear();
+        return result.saved || notice != previous;
+    };
     while (true) {
-        int choice = selectMainPage(store, DIARY_PATH);
+        checkInbox();
+        int choice = selectMainPage(store, DIARY_PATH, checkInbox, notice);
         if (choice == MENU_ESC) {
             continue;
         }
@@ -69,7 +84,11 @@ static void mainLoop(DiaryStore& store, std::string& password) {
             case 6:  // 云端备份
                 backupPage(saver, backupCoordinator);
                 break;
-            case 7:  // 保存并退出
+            case 7:  // 代写管理
+                agentPage(store, saver);
+                notice.clear();
+                break;
+            case 8:  // 保存并退出
             {
                 backup::SaveResult result = saver.save(backup::SaveReason::Exit);
                 if (!result.localOk) {
@@ -146,7 +165,24 @@ static int loginLoop() {
 
 // ─── 入口 ───
 
-int main() {
+static int postingCommand() {
+    // A posting command can be launched from any agent workspace. Never enter
+    // login, create a diary, or read any user settings in this process.
+    wchar_t path[32768];
+    DWORD length = GetModuleFileNameW(nullptr, path, 32768);
+    int count = 0;
+    auto argv = CommandLineToArgvW(GetCommandLineW(), &count);
+    if (!length || length >= 32768 || !argv || !crypto::init()) return 1;
+    std::wstring directory(path, length);
+    directory.resize(directory.find_last_of(L"\\/") + 1);
+    std::vector<std::wstring> args(argv + 1, argv + count);
+    LocalFree(argv);
+    if (!SetCurrentDirectoryW(directory.c_str())) return 1;
+    return agent::command(args);
+}
+
+int main(int argc, char**) {
+    if (argc > 1) return postingCommand();
     SetConsoleOutputCP(CP_UTF8);
     SetConsoleCP(CP_UTF8);
 
@@ -161,6 +197,14 @@ int main() {
     }
     CreateDirectoryA("data", nullptr);
 
+    // Two independently unlocked snapshots could overwrite one another on exit.
+    HANDLE session = CreateFileW(L"data\\session.lock", GENERIC_WRITE, 0, nullptr,
+                                 OPEN_ALWAYS, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (session == INVALID_HANDLE_VALUE) {
+        wprintln(L"日记已在其他窗口打开，或数据目录不可写。");
+        return 1;
+    }
     loginLoop();
+    CloseHandle(session);
     return 0;
 }

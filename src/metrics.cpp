@@ -1,5 +1,6 @@
 #include "metrics.h"
 #include "diary_store.h"
+#include "agent_entry.h"
 #include <windows.h>
 #include <algorithm>
 
@@ -73,7 +74,7 @@ DiaryMetrics computeMetrics(const DiaryStore& store) {
         SYSTEMTIME daySt;
         FileTimeToSystemTime(&ft, &daySt);
         int idx = store.findEntry(daySt.wYear, daySt.wMonth, daySt.wDay);
-        m.weekActivity[i] = (idx >= 0);
+        m.weekActivity[i] = idx >= 0 && agent::hasHandwriting(store.entries()[idx]);
         if (m.weekActivity[i]) m.weekCount++;
     }
 
@@ -88,7 +89,7 @@ DiaryMetrics computeMetrics(const DiaryStore& store) {
     // ── STREAK ──
     m.streak = 0;
     FILETIME ftNow;
-    GetSystemTimeAsFileTime(&ftNow);
+    SystemTimeToFileTime(&localNow, &ftNow);
     ULARGE_INTEGER uliNow;
     uliNow.LowPart = ftNow.dwLowDateTime;
     uliNow.HighPart = ftNow.dwHighDateTime;
@@ -103,7 +104,7 @@ DiaryMetrics computeMetrics(const DiaryStore& store) {
         FileTimeToSystemTime(&ft2, &st2);
 
         int idx = store.findEntry(st2.wYear, st2.wMonth, st2.wDay);
-        if (idx >= 0) {
+        if (idx >= 0 && agent::hasHandwriting(store.entries()[idx])) {
             m.streak++;
         } else {
             break;

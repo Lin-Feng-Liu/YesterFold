@@ -19,6 +19,9 @@ enum class BackupTrigger {
 enum class SaveReason {
     TodayEdit,
     DateEdit,
+    AgentMerge,
+    AgentWithdraw,
+    AgentSettings,
     Import,
     CounterChange,
     PasswordChange,

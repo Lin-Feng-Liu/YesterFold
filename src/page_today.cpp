@@ -3,6 +3,7 @@
 #include "backup/save_coordinator.h"
 #include "diary_editor.h"
 #include "diary_store.h"
+#include "agent_entry.h"
 #include "page_status.h"
 #include "time_utils.h"
 #include "ui_render.h"
@@ -24,7 +25,8 @@ std::vector<std::wstring> buildTodayHistory(const DiaryStore& store, int entryId
     for (size_t i = 0; i < segments.size(); ++i) {
         if (static_cast<int>(i) == excludedSegment) continue;
         const auto& segment = segments[i];
-        lines.push_back(L"[" + utf8_to_wstring(segment.value("time", "")) + L"]");
+        lines.push_back(L"[" + utf8_to_wstring(segment.value("time", "")) + L"]" +
+                        utf8_to_wstring(agent::byline(segment)));
         auto contentLines = splitDisplayLines(utf8_to_wstring(segment.value("content", "")), L"  ");
         if (contentLines.empty()) contentLines.push_back(L"  ");
         lines.insert(lines.end(), contentLines.begin(), contentLines.end());
@@ -53,7 +55,7 @@ backup::SaveResult saveTodayContent(DiaryStore& store, backup::SaveCoordinator& 
     if (segmentIdx < 0) {
         segments.push_back({{"time", time}, {"content", wstring_to_utf8(content)}});
     } else {
-        segments[segmentIdx]["content"] = wstring_to_utf8(content);
+        agent::edit(segments[segmentIdx], wstring_to_utf8(content));
     }
     backup::SaveResult result = saver.save(backup::SaveReason::TodayEdit);
     if (!result.localOk) {
@@ -82,7 +84,8 @@ int selectTodaySegment(const nlohmann::json& entry, const std::function<void()>&
         size_t first = summary.find_first_not_of(L' ');
         summary = first == std::wstring::npos ? L"(空内容)" : summary.substr(first);
         items.push_back({std::to_wstring(i + 1) + L"  [" +
-                         utf8_to_wstring(segments[i].value("time", "")) + L"]  " + summary, true});
+                         utf8_to_wstring(segments[i].value("time", "")) + L"]" +
+                         utf8_to_wstring(agent::byline(segments[i])) + L"  " + summary, true});
     }
     items.push_back({L"0. 返回", true});
 
@@ -148,7 +151,7 @@ void writeOrEditToday(DiaryStore& store, backup::SaveCoordinator& saver) {
                 EditorScreenConfig editCfg;
                 editCfg.panelTitle = L"编辑已有记录 #" + std::to_wstring(segmentIdx + 1);
                 editCfg.dateLine = L"DATE : " + date;
-                editCfg.timeLine = L"原记录时间 : " + utf8_to_wstring(originalTime);
+                editCfg.timeLine = L"原记录时间 : " + utf8_to_wstring(originalTime + agent::byline(segment));
                 editCfg.modeLine = L"MODE : UPDATE EXISTING SEGMENT";
                 editCfg.historyLines = buildTodayHistory(store, idx, segmentIdx);
                 editCfg.adaptiveHistory = true;

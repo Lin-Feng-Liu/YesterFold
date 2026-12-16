@@ -1,6 +1,7 @@
 #include "activity_log.h"
 
 #include "diary_store.h"
+#include "agent_entry.h"
 #include "ui_render.h"
 
 #include <algorithm>
@@ -32,6 +33,7 @@ int entryTotalChars(const nlohmann::json& entry) {
 
     int total = 0;
     for (const auto& seg : entry["segments"]) {
+        if (agent::attributed(seg)) continue;
         std::string content = seg.value("content", "");
         for (unsigned char c : content) {
             if ((c & 0xC0) != 0x80) total++;
@@ -99,7 +101,7 @@ MonthActivity computeMonthActivity(const DiaryStore& store, int year, int month)
 
     for (int day = 1; day <= activity.daysInMonth; ++day) {
         int idx = store.findEntry(year, month, day);
-        if (idx < 0) continue;
+        if (idx < 0 || !agent::hasHandwriting(store.entries()[idx])) continue;
 
         int chars = entryTotalChars(store.entries()[idx]);
         activity.dayChars[day - 1] = chars;

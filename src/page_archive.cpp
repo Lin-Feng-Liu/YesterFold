@@ -1,6 +1,7 @@
 #include "page_archive.h"
 
 #include "diary_store.h"
+#include "agent_entry.h"
 #include "ui_render.h"
 
 #include <algorithm>
@@ -33,7 +34,7 @@ void viewAllDiaries(const DiaryStore& store) {
                 for (const auto& seg : entry["segments"]) {
                     std::string time = seg.value("time", "");
                     std::string content = seg.value("content", "");
-                    logicalLines.push_back(utf8_to_wstring(time + ";"));
+                    logicalLines.push_back(utf8_to_wstring(time + ";" + agent::byline(seg)));
 
                     std::vector<std::wstring> contentLines = splitDisplayLines(utf8_to_wstring(content));
                     if (contentLines.empty()) contentLines.push_back(L"");

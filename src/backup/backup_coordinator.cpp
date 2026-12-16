@@ -56,7 +56,8 @@ bool BackupCoordinator::shouldBackupAfterLocalSave(BackupTrigger trigger, SaveRe
 
     switch (trigger) {
         case BackupTrigger::AfterTodayEdit:
-            return reason == SaveReason::TodayEdit;
+            return reason == SaveReason::TodayEdit || reason == SaveReason::AgentMerge ||
+                   reason == SaveReason::AgentWithdraw;
         case BackupTrigger::OnExit:
             return reason == SaveReason::Exit;
         case BackupTrigger::AfterEveryLocalSave:

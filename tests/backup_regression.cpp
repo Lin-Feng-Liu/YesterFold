@@ -247,9 +247,12 @@ void runTests() {
         profile.trigger = trigger;
         require(backup::saveBackupProfile(profile), "save trigger");
         for (auto reason : {backup::SaveReason::TodayEdit, backup::SaveReason::DateEdit, backup::SaveReason::Import,
+                            backup::SaveReason::AgentMerge, backup::SaveReason::AgentWithdraw, backup::SaveReason::AgentSettings,
                             backup::SaveReason::CounterChange, backup::SaveReason::PasswordChange, backup::SaveReason::Exit}) {
             bool expected = trigger == backup::BackupTrigger::AfterEveryLocalSave ||
-                (trigger == backup::BackupTrigger::AfterTodayEdit && reason == backup::SaveReason::TodayEdit) ||
+                (trigger == backup::BackupTrigger::AfterTodayEdit &&
+                 (reason == backup::SaveReason::TodayEdit || reason == backup::SaveReason::AgentMerge ||
+                  reason == backup::SaveReason::AgentWithdraw)) ||
                 (trigger == backup::BackupTrigger::OnExit && reason == backup::SaveReason::Exit);
             uploads = provider.uploads;
             auto result = saver.save(reason);
@@ -267,7 +270,7 @@ void runTests() {
     profile.enabled = true;
     profile.trigger = backup::BackupTrigger::Manual;
     require(backup::saveBackupProfile(profile), "restore manual policy");
-    passed("all four policies across today/date/import/counter/password/exit saves, plus disabled backup");
+    passed("all four policies across personal, agent, settings, password and exit saves, plus disabled backup");
 
     before = readBytes(saver.diaryPath());
     HANDLE locked = CreateFileA(saver.diaryPath().c_str(), GENERIC_READ, FILE_SHARE_READ,

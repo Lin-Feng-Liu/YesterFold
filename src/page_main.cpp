@@ -1,6 +1,7 @@
 #include "page_main.h"
 
 #include "activity_log.h"
+#include "agent_inbox.h"
 #include "diary_store.h"
 #include "metrics.h"
 #include "ui_render.h"
@@ -58,8 +59,9 @@ enum class WaitOutcome {
     Resize,
 };
 
-const std::vector<MenuItem>& mainMenuItems() {
-    static const std::vector<MenuItem> items = {
+std::vector<MenuItem> mainMenuItems(const DiaryStore& store) {
+    int count = agent::unread(store);
+    const std::vector<MenuItem> items = {
         {L"1. 写入 / 编辑今日", true},
         {L"2. 查看全部", true},
         {L"3. 按日期编辑", true},
@@ -67,7 +69,8 @@ const std::vector<MenuItem>& mainMenuItems() {
         {L"5. 修改密码", true},
         {L"6. 神秘计数器", true},
         {L"7. 云端备份", true},
-        {L"8. 保存并退出", true},
+        {L"8. 代写管理" + (count ? L"  [" + std::to_wstring(count) + L"]" : std::wstring()), true},
+        {L"9. 保存并退出", true},
     };
     return items;
 }
@@ -234,7 +237,8 @@ void patchUptimeLine(const MainPageLayout& layout,
                   AMBER_DIM);
 }
 
-MainPageLayout renderMainPage(const DiaryMetrics& metrics, const char* dataPath, int selectedIndex) {
+MainPageLayout renderMainPage(const DiaryMetrics& metrics, const char* dataPath, int selectedIndex,
+                              const std::vector<MenuItem>& items, const std::wstring& notice) {
     ConsoleViewport view = getConsoleViewport();
     CenteredRect shell = getCenteredRect(view.w, view.h, FIXED_SHELL_W, FIXED_SHELL_H, 88, 24);
     shell.x += view.x;
@@ -280,15 +284,15 @@ MainPageLayout renderMainPage(const DiaryMetrics& metrics, const char* dataPath,
 
             writeAtColor(rightAreaX, vaultY + 2, L"PATH  : " + utf8_to_wstring(std::string(dataPath)), AMBER);
             writeAtColor(rightAreaX, vaultY + 3, L"SIZE  : " + fss.str() + L" (Encrypted)", AMBER);
-            writeAtColor(rightAreaX, vaultY + 4, L"STATE : XChaCha20-Poly1305 [LOCKED]", AMBER);
+            writeAtColor(rightAreaX, vaultY + 4, fitTextToWidth(L"STATE : XChaCha20-Poly1305 [LOCKED]", rightAreaW), AMBER);
             writeAtColor(rightAreaX, vaultY + 5, padOrTrimText(live.syncLine, rightAreaW), AMBER);
         }
     }
 
     int menuBoxX = leftAreaX + 5;
-    int menuBoxY = boxY + 11;
+    int menuBoxY = boxY + (boxH < 27 ? 10 : 11);
     int menuBoxW = 28;
-    int menuBoxH = 12;
+    int menuBoxH = boxH < 27 ? 11 : 12;
     drawSingleBox(menuBoxX, menuBoxY, menuBoxW, menuBoxH);
 
     ActivityLogRenderOptions activityOptions;
@@ -318,16 +322,16 @@ MainPageLayout renderMainPage(const DiaryMetrics& metrics, const char* dataPath,
     {
         int metricsY = menuBoxY + monthActivityLogHeight(metrics.monthActivity, activityOptions) + 1;
         int metricsX = rightAreaX;
-        writeAtColor(metricsX, metricsY, L"[ TEMPORAL_METRICS ]", AMBER_DIM);
-        metricsY++;
-        if (rightAreaW > 0) fillLine(metricsX, metricsY, rightAreaW, L'\u2500', AMBER_DIM);
-        metricsY++;
+        if (metricsY + 4 < boxY + boxH - 1) {
+            writeAtColor(metricsX, metricsY++, L"[ TEMPORAL_METRICS ]", AMBER_DIM);
+            fillLine(metricsX, metricsY++, rightAreaW, L'\u2500', AMBER_DIM);
+        }
 
         layout.dayProgX = metricsX;
         layout.dayProgY = metricsY;
         layout.dayProgW = rightAreaW;
         layout.dayProgBarX = metricsX + static_cast<int>(std::wstring(L"> DAY PROG [").size());
-        layout.dayProgBarW = 18;
+        layout.dayProgBarW = std::clamp(rightAreaW - 20, 4, 18);
         renderDayProgressLine(layout, live.dayProgress);
         metricsY++;
 
@@ -336,7 +340,7 @@ MainPageLayout renderMainPage(const DiaryMetrics& metrics, const char* dataPath,
             ss << L"> YEAR PROG[";
             writeAtColor(metricsX, metricsY, ss.str(), AMBER);
             int barX = metricsX + static_cast<int>(ss.str().size());
-            int barW = 18;
+            int barW = layout.dayProgBarW;
             drawProgressBar(barX, metricsY, barW, metrics.yearProgress);
             int pctX = barX + barW + 1;
             ss.str(L"");
@@ -360,7 +364,7 @@ MainPageLayout renderMainPage(const DiaryMetrics& metrics, const char* dataPath,
             writeAtColor(cellX, metricsY, L"]", AMBER);
             ss.str(L"");
             ss.clear();
-            ss << L" (" << metrics.weekCount << L"/7 THIS WEEK)";
+            ss << L" (" << metrics.weekCount << (rightAreaW < 40 ? L"/7)" : L"/7 THIS WEEK)");
             writeAtColor(cellX + 1, metricsY, ss.str(), AMBER_DIM);
         }
     }
@@ -370,16 +374,16 @@ MainPageLayout renderMainPage(const DiaryMetrics& metrics, const char* dataPath,
     layout.syncW = rightAreaW;
 
     layout.uptimeX = innerX;
-    layout.uptimeY = boxY + boxH - 4;
+    layout.uptimeY = boxY + boxH - (boxH < 25 ? 3 : 4);
     layout.uptimeW = 24;
     renderUptimeLine(layout, live.uptimeLine);
-    writeAtColor(innerX, layout.uptimeY + 1, L"  STATUS IDLE", AMBER_DIM);
+    if (boxH >= 25) writeAtColor(innerX, layout.uptimeY + 1, L"  STATUS IDLE", AMBER_DIM);
 
     int cmdY = boxY + boxH - 2;
     std::wstring prompt = L">> AWAITING_COMMAND...";
-    writeAtColor(innerX, cmdY, prompt, AMBER);
+    writeAtColor(innerX, cmdY, notice.empty() ? prompt : fitTextToWidth(notice, 43), AMBER);
 
-    renderMenu(layout, mainMenuItems(), selectedIndex);
+    renderMenu(layout, items, selectedIndex);
     return layout;
 }
 
@@ -429,11 +433,13 @@ WaitOutcome waitForMainPageEvent(int& watchW, int& watchH, DWORD timeoutMs) {
 
 }
 
-int selectMainPage(const DiaryStore& store, const char* dataPath) {
-    const std::vector<MenuItem>& items = mainMenuItems();
+int selectMainPage(const DiaryStore& store, const char* dataPath,
+                   const std::function<bool()>& checkInbox, const std::wstring& notice) {
+    auto items = mainMenuItems(store);
+    DWORD lastPoll = GetTickCount();
     int selected = 0;
     DiaryMetrics metrics = computeMetrics(store);
-    MainPageLayout layout = renderMainPage(metrics, dataPath, selected);
+    MainPageLayout layout = renderMainPage(metrics, dataPath, selected, items, notice);
     LiveMainSnapshot live = captureLiveSnapshot(metrics, dataPath);
 
     ConsoleViewport view = getConsoleViewport();
@@ -448,11 +454,17 @@ int selectMainPage(const DiaryStore& store, const char* dataPath) {
 
     while (true) {
         WaitOutcome outcome = waitForMainPageEvent(watchW, watchH, 100);
-        if (outcome == WaitOutcome::Resize) {
+        bool refresh = false;
+        if (GetTickCount() - lastPoll >= 2000) {
+            refresh = checkInbox();
+            lastPoll = GetTickCount();
+            if (refresh) items = mainMenuItems(store);
+        }
+        if (refresh || outcome == WaitOutcome::Resize) {
             metrics = computeMetrics(store);
-            layout = renderMainPage(metrics, dataPath, selected);
+            layout = renderMainPage(metrics, dataPath, selected, items, notice);
             live = captureLiveSnapshot(metrics, dataPath);
-            continue;
+            if (outcome == WaitOutcome::Resize) continue;
         }
 
         LiveMainSnapshot nextLive = captureLiveSnapshot(metrics, dataPath);
@@ -460,7 +472,7 @@ int selectMainPage(const DiaryStore& store, const char* dataPath) {
             nextLive.currentMonth != metrics.currentMonth ||
             nextLive.currentDay != metrics.currentDay) {
             metrics = computeMetrics(store);
-            layout = renderMainPage(metrics, dataPath, selected);
+            layout = renderMainPage(metrics, dataPath, selected, items, notice);
             live = captureLiveSnapshot(metrics, dataPath);
             continue;
         }
@@ -495,7 +507,7 @@ int selectMainPage(const DiaryStore& store, const char* dataPath) {
         } else if (vk == VK_ESCAPE) {
             SetConsoleCursorInfo(g_hOut, &oldCursorInfo);
             return MENU_ESC;
-        } else if (ch >= L'1' && ch <= L'8') {
+        } else if (ch >= L'1' && ch <= L'9') {
             SetConsoleCursorInfo(g_hOut, &oldCursorInfo);
             return static_cast<int>(ch - L'1');
         }

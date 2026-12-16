@@ -4,6 +4,7 @@
 #include "backup/save_coordinator.h"
 #include "diary_editor.h"
 #include "diary_store.h"
+#include "agent_entry.h"
 #include "page_status.h"
 #include "time_utils.h"
 #include "ui_render.h"
@@ -101,7 +102,7 @@ std::vector<std::wstring> buildEntryPreviewLines(const nlohmann::json& entry) {
         const auto& segs = entry["segments"];
         for (size_t i = 0; i < segs.size(); ++i) {
             const auto& seg = segs[i];
-            std::wstring timeLine = L"[" + std::to_wstring(i + 1) + L"] " + utf8_to_wstring(seg.value("time", "")) + L";";
+            std::wstring timeLine = L"[" + std::to_wstring(i + 1) + L"] " + utf8_to_wstring(seg.value("time", "") + ";" + agent::byline(seg));
             lines.push_back(timeLine);
 
             std::vector<std::wstring> contentLines = splitDisplayLines(utf8_to_wstring(seg.value("content", "")), L"  ");
@@ -125,7 +126,7 @@ std::vector<std::wstring> buildEntryHistoryLines(const nlohmann::json& entry, in
         if (static_cast<int>(i) == skipSegIdx) continue;
 
         const auto& seg = segs[i];
-        historyLines.push_back(L"[" + utf8_to_wstring(seg.value("time", "")) + L"]");
+        historyLines.push_back(L"[" + utf8_to_wstring(seg.value("time", "") + "]" + agent::byline(seg)));
         std::vector<std::wstring> contentLines = splitDisplayLines(utf8_to_wstring(seg.value("content", "")), L"  ");
         if (contentLines.empty()) contentLines.push_back(L"  ");
         for (const auto& line : contentLines) historyLines.push_back(line);
@@ -355,7 +356,7 @@ int pickEntrySegment(const nlohmann::json& entry,
     const auto& segs = entry["segments"];
     for (size_t i = 0; i < segs.size(); ++i) {
         std::wstring label = L"记录 " + std::to_wstring(i + 1) + L"  [" +
-                             utf8_to_wstring(segs[i].value("time", "")) + L"]";
+                             utf8_to_wstring(segs[i].value("time", "") + "]" + agent::byline(segs[i]));
         items.push_back({label, true});
     }
     items.push_back({L"0. 返回", true});
@@ -428,7 +429,7 @@ void editDateEntryPage(DiaryStore& store, backup::SaveCoordinator& saver, size_t
         if (entry.contains("segments") && entry["segments"].is_array()) {
             const auto& segs = entry["segments"];
             for (size_t si = 0; si < segs.size(); ++si) {
-                std::wstring label = L"编辑记录 " + std::to_wstring(si + 1) + L" (" + utf8_to_wstring(segs[si].value("time", "")) + L")";
+                std::wstring label = L"编辑记录 " + std::to_wstring(si + 1) + L" (" + utf8_to_wstring(segs[si].value("time", "") + ")" + agent::byline(segs[si]));
                 opItems.push_back({label, true});
             }
         }
@@ -457,7 +458,8 @@ void editDateEntryPage(DiaryStore& store, backup::SaveCoordinator& saver, size_t
             EditorScreenConfig cfg;
             cfg.panelTitle = L"EDIT DATE SEGMENT";
             cfg.dateLine = L"DATE : " + formatDateW(entry.value("year", 0), entry.value("month", 0), entry.value("day", 0));
-            cfg.timeLine = L"SLOT : " + utf8_to_wstring(entry["segments"][segIdx].value("time", "")) + L";";
+            cfg.timeLine = L"SLOT : " + utf8_to_wstring(entry["segments"][segIdx].value("time", "") + ";" +
+                                                          agent::byline(entry["segments"][segIdx]));
             cfg.modeLine = L"MODE : UPDATE EXISTING SEGMENT";
             cfg.historyLines = buildEntryHistoryLines(entry, segIdx);
             cfg.adaptiveHistory = true;
@@ -465,9 +467,12 @@ void editDateEntryPage(DiaryStore& store, backup::SaveCoordinator& saver, size_t
             cfg.minEditInnerH = 5;
 
             EditorResult er = openDiaryEditor(oldW, cfg);
-            if (er.confirmed) {
-                entry["segments"][segIdx]["content"] = wstring_to_utf8(er.content);
+            if (er.confirmed && er.content != oldW) {
+                auto& row = entry["segments"][segIdx];
+                auto original = row;
+                agent::edit(row, wstring_to_utf8(er.content));
                 backup::SaveResult saveResult = saveDateEdit(saver);
+                if (!saveResult.localOk) row = std::move(original);
                 statusText = statusAfterSave(L">> SEGMENT UPDATED", saveResult);
             } else {
                 statusText = L">> EDIT CANCELLED";
@@ -538,7 +543,7 @@ void editDateEntryPage(DiaryStore& store, backup::SaveCoordinator& saver, size_t
                 L"CONFIRM DELETE",
                 {
                     L"记录 " + std::to_wstring(segIdx + 1) + L"  [" +
-                        utf8_to_wstring(seg.value("time", "")) + L"]",
+                        utf8_to_wstring(seg.value("time", "") + "]" + agent::byline(seg)),
                     L"删除后无法恢复。",
                 });
             pageInvalidated = true;
